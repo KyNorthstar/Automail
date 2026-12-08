@@ -18,18 +18,18 @@
 ///
 /// ```swift
 /// let sanitizer = TextSanitizer(maximumLength: 200)
-/// sanitizer.sanitized("  New\r\ndrop ")  // "New drop"
+/// sanitizer.sanitizing("  New\r\ndrop ")  // "New drop"
 /// ```
 public struct TextSanitizer: Sendable {
     
     /// The largest number of characters in a result, which includes the `…` that shows a cut.
-    private let maximumLength: Int
+    private let maximumLength: UInt
     
     
-    /// Creates a sanitizer with a limit that agrees with the configuration of the user.
+    /// Creates a sanitizer with the given output length limit
     ///
-    /// - Parameter maximumLength: The limit for each result. A value less than `1` becomes `1`.
-    public init(maximumLength: Int) {
+    /// - Parameter maximumLength: The limit for each sanitized result. Must be at least `1`
+    public init(maximumLength: UInt) {
         self.maximumLength = max(1, maximumLength)
     }
     
@@ -39,7 +39,7 @@ public struct TextSanitizer: Sendable {
     /// Each run of white space becomes one space, and the result has no space at its start or end.
     /// Emoji and letters with accents stay.
     /// The result removes zero-width non-joiners, which can change the shape of some scripts (e.g. Persian).
-    public func sanitized(_ text: String) -> String {
+    public func sanitizing(_ text: String) -> String {
         let singleLine = text.unicodeScalars
             .removingHiddenScalars()
             .split(separator: " ")
@@ -56,7 +56,7 @@ public struct TextSanitizer: Sendable {
             return text
         }
         
-        let start = text.prefix(maximumLength - 1)
+        let start = text.prefix(.init(maximumLength - 1))
         let trimmedStart = " " == start.last ? start.dropLast() : start
         return String(trimmedStart) + "…"
     }
@@ -73,6 +73,7 @@ private extension Character {
     /// Without this limit, one visible character can hold thousands of combining marks.
     static let maximumScalarCount = 32
     
+    
     /// This character without the scalars after ``maximumScalarCount``.
     var limitingScalarCount: String {
         String(String.UnicodeScalarView(unicodeScalars.prefix(Self.maximumScalarCount)))
@@ -85,7 +86,7 @@ private extension Character {
 
 private extension String.UnicodeScalarView {
     
-    /// Changes all white space to a plain space, and removes control and invisible scalars.
+    /// Collapses all whitespace runs to a single plain space character, and removes control and invisible scalars.
     ///
     /// Invisible scalars that are a necessary part of an emoji stay.
     func removingHiddenScalars() -> [Unicode.Scalar] {
@@ -98,8 +99,10 @@ private extension String.UnicodeScalarView {
                 result.append(" ")
             }
             else if false == scalar.isHidden
-                        || scalar.isPartOfEmoji(after: result.last,
-                                                before: scalars.dropFirst(index + 1).first) {
+                || scalar.isPartOfEmoji(
+                    after: result.last,
+                    before: scalars.dropFirst(index + 1).first)
+            {
                 result.append(scalar)
             }
         }

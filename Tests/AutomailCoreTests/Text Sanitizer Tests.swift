@@ -20,7 +20,7 @@ struct TextSanitizerTests {
         ("", ""),
     ])
     func whiteSpaceBecomesSingleSpaces(input: String, expected: String) {
-        #expect(expected == sanitizer.sanitized(input))
+        #expect(expected == sanitizer.sanitizing(input))
     }
     
     
@@ -37,7 +37,7 @@ struct TextSanitizerTests {
         ("\u{200D}😀\u{200D}", "😀"),
     ])
     func hiddenScalarsAreRemoved(input: String, expected: String) {
-        #expect(Array(expected.unicodeScalars) == Array(sanitizer.sanitized(input).unicodeScalars))
+        #expect(Array(expected.unicodeScalars) == Array(sanitizer.sanitizing(input).unicodeScalars))
     }
     
     
@@ -50,7 +50,7 @@ struct TextSanitizerTests {
         "Señor Müller: cafe\u{301}",
     ])
     func visibleTextDoesNotChange(input: String) {
-        #expect(Array(input.unicodeScalars) == Array(sanitizer.sanitized(input).unicodeScalars))
+        #expect(Array(input.unicodeScalars) == Array(sanitizer.sanitizing(input).unicodeScalars))
     }
     
     
@@ -62,8 +62,8 @@ struct TextSanitizerTests {
         (1, "ab", "…"),
         (0, "ab", "…"),
     ])
-    func longTextIsCut(limit: Int, input: String, expected: String) {
-        #expect(expected == TextSanitizer(maximumLength: limit).sanitized(input))
+    func longTextIsCut(limit: UInt, input: String, expected: String) {
+        #expect(expected == TextSanitizer(maximumLength: limit).sanitizing(input))
     }
     
     
@@ -71,7 +71,7 @@ struct TextSanitizerTests {
     func oneCharacterCannotHoldUnlimitedMarks() {
         let input = "a" + String(repeating: "\u{301}", count: 10_000)
         
-        #expect(32 == sanitizer.sanitized(input).unicodeScalars.count)
+        #expect(32 == sanitizer.sanitizing(input).unicodeScalars.count)
     }
     
     
@@ -81,8 +81,8 @@ struct TextSanitizerTests {
         String(repeating: "word ", count: 100),
     ])
     func secondPassChangesNothing(input: String) {
-        let once = sanitizer.sanitized(input)
+        let once = sanitizer.sanitizing(input)
         
-        #expect(once == sanitizer.sanitized(once))
+        #expect(once == sanitizer.sanitizing(once))
     }
 }
