@@ -1,3 +1,12 @@
+//
+//  TextSanitizer.swift
+//  Automail
+//
+//  Created by Ky directing Claude Sonnet 5.5 on 2026-12-08.
+//
+
+
+
 /// Makes text from an email safe to show, copy, and examine.
 ///
 /// A sender controls the subject, the name, and the address of an email.

@@ -1,3 +1,5 @@
 .build/
 .swiftpm/
 automail.toml
+
+.DS_Store
