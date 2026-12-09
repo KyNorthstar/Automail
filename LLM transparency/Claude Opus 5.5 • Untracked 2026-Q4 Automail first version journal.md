@@ -1,0 +1,121 @@
+# Untracked 2026-Q4: the first complete version of Automail
+
+**Model:** Claude Opus 5.5
+**Initial Director:** Ky
+**Branch base:** `production`. `CONTRIBUTING.md` names a `nightly` branch, but that branch does not exist.
+
+Ky asked for a complete first version of Automail, and said that Ky would not review the code. Thus, this journal gives more detail than usual.
+
+The design of the airgap format and the configuration file comes from a planning conversation with Ky on 2026-12-08. A part that is not from that plan has the label **Added**, with the reason for it.
+
+There is no issue for this work. A maintainer must create one, and then rename this file.
+
+
+
+## 2026-12-08 — Core logic in `AutomailCore`
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+**Confidence:** I built the package and ran all tests with Swift 6.4.3 on Ubuntu 24.04 (x86_64). 75 tests in 11 suites pass. I did not build on macOS. Each external fact below has its source.
+
+
+### `String.init?(headerField:)`, in `Header Field Decoding.swift`
+
+- **Purpose:** the server gives subjects and display names as raw bytes. Many contain encoded words (RFC 2047), e.g. `=?UTF-8?B?7JWI64WV?=`.
+- **Design:** the initializer decodes each encoded word, and reads all other bytes as strict UTF-8. It ignores white space between two adjacent encoded words, as RFC 2047 section 6.2 says. If a part cannot be decoded, the result is `nil`. The caller then hides the text.
+- **Design:** Automail decodes 4 character sets itself: UTF-8 (which also reads US-ASCII), ISO-8859-1, ISO-8859-15, and Windows-1252. The Windows-1252 bytes without a character stay control characters, as in the WHATWG Encoding Standard.
+- **Evidence:** `Header Field Decoding Tests.swift`.
+- **Rejected alternatives:**
+    - `String(bytes:encoding:)` of Foundation, for more character sets. On Linux with Swift 6.4.3, it gave `nil` for the EUC-JP bytes `A4 A2` (`あ`), and `±` for the Mac Roman byte `0x8E`, which is `é`. Its results are different on macOS and Linux, and the tests run on Linux.
+    - Show an encoded word that cannot be decoded in its raw form. Base64 can carry a code past `SecretFilter`, and Claude can decode Base64.
+- **Limits:** a subject in a different character set, e.g. EUC-KR or ISO-2022-JP, is hidden with the reason `undecodable`. A display name in such a character set does not appear, but its address does.
+
+
+### `SecretFilter` and `HiddenReason`
+
+- **Purpose:** Ky does not trust Anthropic with login codes and reset tokens. Some senders put a code in the subject.
+- **Design:** the filter looks for 4 signs, in this order:
+    1. `://` or `www.`: a link can contain a token. Reason: `link`.
+    2. A token of 16 or more characters with letters and digits. Reason: `secret-token`.
+    3. A word that usually comes near a code (e.g. `code`, `verify`, `sign in`, `인증`, `código`), together with 4 or more digits or a token with the shape of a code. Reason: `login-code`.
+    4. Text that is only a code, e.g. `482 913` or `X7K9P2`. Reason: `login-code`.
+
+    It counts digits of all scripts (`Character.isWholeNumber`), e.g. full-width digits.
+- **Evidence:** `Secret Filter Tests.swift` has the codes that it must hide, and ordinary subjects that it must show.
+- **Limits:** this is a heuristic. It hides some subjects without a secret: promo codes (`Use code FALL25`), tracking numbers, IP addresses after `login`, and a subject that is only `2026`. It can miss a code without digits and without a keyword. Claude then decides from the sender, which is usually enough.
+
+
+### `HeaderPresenter` and `BatchEntry`
+
+- **Purpose:** one type prepares all header text that leaves the computer. Thus, all fields obey the same rules.
+- **Design:** for each subject and display name: decode, sanitize up to 10,000 characters, examine with `SecretFilter`, then cut to `max_length`. Addresses are sanitized and cut, but not filtered, because an address is not where a login code goes.
+- **Design (changed from the plan):** the plan said "cap length, then secret filter". The filter examines the text before the cut instead. If the cut came first, a code that crosses the cut would show in part, and a keyword after the cut would not be found. `secretAfterTheCutIsStillFound` is the test. The limit of 10,000 characters only keeps the work small for a hostile subject. It is much larger than the largest `max_length` (1000).
+- **Added:** an entry shows at most 10 recipients (`HeaderPresenter.maximumRecipientCount`), and `"to-count"` gives the total. Spam can name hundreds of recipients, which would fill the clipboard and Claude's context.
+- **Evidence:** `Header Presenter Tests.swift`.
+
+
+### `Batch`: the text for Claude
+
+- **Purpose:** the format that the plan defined: a JSON header line, and one JSON line for each message.
+- **Added:** a first line of instructions. It gives Claude the reply format and the accepted actions, and it tells Claude to treat header text as data. Without it, a new chat with Claude has no way to know the reply format. A sender can write a subject that looks like an instruction.
+- **Design:** Automail writes the JSON itself (`JsonField`, `JsonValue`). The order of the keys is part of the format, and `JSONEncoder` does not keep an order on all platforms. Each JSON string escapes quotes, backslashes, and all control characters, so each object stays on one line even without the sanitizer.
+- **Design:** `TimeParts` makes the time text with the Gregorian calendar. A `DateFormatter` can use the calendar and the 12-hour clock of the user.
+- **Evidence:** `Batch Tests.swift` compares exact lines, and parses each line with `JSONSerialization`.
+
+
+### `TriageReply`: Claude's reply
+
+- **Purpose:** the reply rules from the plan. A reply with a wrong format, a wrong batch, or no `end` line is refused. A message without one clear decision stays in the inbox. Text outside the reply does not matter.
+- **Design:** only the first line that starts with `automail/` counts. A clear line has exactly 2 words: a message number of the batch, written without a sign or extra zeros, and an accepted action. A number named two times has no decision, even if both lines agree.
+- **Added:** backticks at the ends of a line do not matter, because Claude can format a reply as Markdown code.
+- **Problem it prevents:** `1...batch.entries.count` traps for an empty batch. The parser uses a set of the numbers instead. `emptyBatchAcceptsNoDecision` is the test.
+- **Evidence:** `Triage Reply Tests.swift`.
+
+
+### `TriagePlan` and `PlannedMove`
+
+- **Purpose:** combine a batch and a reply into the moves, and show a preview for the user to approve.
+- **Design:** the preview shows `alert` messages first, as the plan said. Each message that moves has its own lines. Kept messages only have a count, because nothing happens to them. Notes explain each unclear line, each repeated number, and each message without a decision.
+- **Design:** `keptIds` contains only explicit `keep` and `alert` decisions. A message without a clear decision goes into a later batch again.
+- **Evidence:** `Triage Plan Tests.swift` compares exact preview text.
+
+
+### `Configuration` and `TomlKeyLocator`
+
+- **Purpose:** the configuration from the plan: TOML, a missing setting has its default value, an unknown setting or a value that is not valid stops Automail with its line, and `accept` can only remove actions.
+- **Design:** `TOMLDecoder` of swift-toml gives a `TOMLValue` tree. `SettingsReader` reads each known setting, records each problem, and then reports each key that it did not read. Automail reports all problems at one time, in the order of their lines.
+- **Design:** swift-toml gives a line only for syntax errors. `TomlKeyLocator` finds the line of other keys. It reads table headers and keys, and skips values, including multi-line strings and arrays. For a key in an inline table, it gives the line of the table.
+- **Added:** `[mailboxes]`, with the names that iCloud Mail uses. iCloud does not advertise `SPECIAL-USE` (RFC 6154), so Automail cannot ask the server which mailbox is the archive. Evidence: the capability lines from imap.mail.me.com in [MailKit issue #970](https://github.com/jstedfast/MailKit/issues/970) and [Mozilla bug 1388461](https://bugzilla.mozilla.org/show_bug.cgi?id=1388461), and the iCloud column in the [SwiftMail README](https://github.com/Cocoanetics/SwiftMail). The first two are from 2017 to 2019. I could not connect to iCloud to confirm the current list.
+- **Added:** `accept` must contain `keep`, because Automail keeps each message without a clear decision.
+- **Design:** the user name and host must not start with `-`. Automail gives the user name to the password tool of the system as an argument, and a tool can read such an argument as an option.
+- **Limits:** the ranges of `batch.size` (1 to 500) and `text.max_length` (10 to 1000) are my judgment, not a server limit.
+- **Evidence:** `Configuration Tests.swift`, `TOML Key Locator Tests.swift`, and `defaultFileGivesTheDefaultsAfterTheUserGivesAUsername`, which makes sure that `defaultFileText` and `Configuration.default` agree.
+
+
+### `KeptMessages` and `KeptMessagesFile`
+
+- **Added. Problem:** without this record, each batch takes the newest messages in the inbox. The messages that Claude kept stay there. For example, with batches of 50, if Claude keeps 10 messages in each run, the fifth run has only kept messages, and Automail cannot reach older mail.
+- **Design:** the record holds the kept messages for one account and one inbox version (IMAP `UIDVALIDITY`). Each run removes messages that left the inbox. Only explicit `keep` and `alert` decisions go in. Automail saves the record after it applies a plan, or when the plan moves nothing. It does not save the record when the user stops.
+- **Design:** the file is JSON with sorted numbers, so the same record always makes the same file. It contains the account name and message numbers, but no text from messages. Automail ignores a damaged file with a message, because a lost record only makes Claude see some messages again.
+- **Evidence:** `Kept Messages Tests.swift`, and `damagedRecordIsIgnored` in `Triage Session Tests.swift`.
+
+
+### `MailProvider`, `InboxRead`, `MoveReport`, and `MailError`
+
+- **Purpose:** a boundary between the steps of a run and the server, so that tests can run the steps without a server.
+- **Design:** one session reads the batch, and a different session moves messages. The user can talk with Claude for a long time between the two, and a server can close an idle connection after 30 minutes ([RFC 3501, section 5.4](https://datatracker.ietf.org/doc/html/rfc3501#section-5.4)).
+- **Design:** `move(_:inboxVersion:)` must examine all mailboxes and the inbox version before it moves a message. If a later move fails, the report gives the failure, and the other moves continue.
+
+
+### `TriageSession`, `Clipboard`, and `Console`
+
+- **Purpose:** the steps of one run, from the plan: read, copy to the clipboard, wait for the user, read the reply from the clipboard, preview, and move after approval.
+- **Design:** only `y` or `yes` (in any case) approves. Return alone, other text, or the end of the input stops without a change. If the clipboard has no valid reply, Automail says why and waits again, because the user can press Return before they copy the reply.
+- **Evidence:** `Triage Session Tests.swift` uses test doubles for the server, the clipboard, the terminal, and the record.
+
+
+### `Package.swift` and `Package.resolved`
+
+- **Design:** the package depends on [swift-toml](https://github.com/mattt/swift-toml) 2.3.1 by Mattt, which Ky chose in the plan. Its CI tests Linux.
+- **Design:** `Package.resolved` is in the repository. Thus, each build uses the same versions of the dependencies.

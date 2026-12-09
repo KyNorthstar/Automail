@@ -18,8 +18,18 @@ let package = Package(
     ],
     
     
+    dependencies: [
+        .package(url: "https://github.com/mattt/swift-toml.git", from: "2.3.1"),
+    ],
+    
+    
     targets: [
-        .target(name: "AutomailCore"),
+        .target(
+            name: "AutomailCore",
+            dependencies: [
+                .product(name: "TOML", package: "swift-toml"),
+            ],
+        ),
         
         .executableTarget(
             name: "automail",
