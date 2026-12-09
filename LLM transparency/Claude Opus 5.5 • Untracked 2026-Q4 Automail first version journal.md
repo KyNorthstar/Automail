@@ -238,3 +238,52 @@ Thus, one message from any sender could stop all reads. Automail shows the newes
 - Each response goes to a handler and is not kept, so a large response uses little memory.
 - `Configuration.Server.port` is now `UInt16`. Before, the provider used `UInt16(clamping:)`, which can change an invalid port into a different valid port without an error.
 - `FakeImapServer` removes its socket file when it stops.
+
+
+
+## 2026-12-08 — Clipboard and password store in `AutomailPlatform`
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+**Confidence:** high on Linux, where 15 tests run this code with shell scripts in place of the real tools. I could not build it on macOS. The parts that only macOS compiles are the two `#if os(macOS)` branches and the two declarations in `#if canImport(Darwin)`. I compiled the first two on Linux with the condition reversed. The declarations have the same form as `stdlib/private/SwiftPrivateLibcExtras/Subprocess.swift` in the Swift repository, which uses `posix_spawn_file_actions_t?` on Apple platforms and `posix_spawn_file_actions_t` on Linux.
+
+
+### Tools of the system
+
+- **Purpose:** copy the batch, paste the reply, and keep the password out of the settings file.
+- **Design:** Automail runs the command-line tools of the system. On macOS: `pbcopy`, `pbpaste`, and `security`, at their fixed paths in `/usr/bin`, so a `PATH` entry cannot replace them. On Linux: `wl-copy` and `wl-paste` (Wayland), `xclip` (X11), and `secret-tool` (Secret Service), from absolute `PATH` entries only. The arguments go to the tool as a list, without a shell.
+- **Rejected alternatives:**
+    - `NSPasteboard` and the Security framework: they exist only on macOS, so Linux needs a second design anyway.
+    - libsecret or a clipboard library as a C module: a compiled dependency, with build setup on each Linux system.
+
+
+### Clipboard
+
+- **Design (Wayland):** `wl-copy --type text/plain;charset=utf-8`. Without `--type`, `wl-copy` guesses the type with `xdg-mime`, and its [man page](https://man.archlinux.org/man/wl-paste.1.en) gives `--type` as the fix for wrong guesses. Applications on Wayland accept this type for UTF-8 text, e.g. [KDE](https://api.kde.org/frameworks/kguiaddons/html/wlrwaylandclipboard_8cpp_source.html) offers it so that GTK applications accept a copy.
+- **Design (Wayland):** to paste, Automail asks `wl-paste --list-types`, then uses `wl-paste --no-newline --type` with the best plain text type. A reply that the user copies from a browser can also have the type `text/html`. The generic type `text` of `wl-paste` can choose any type that matches `text`, so Automail does not use it.
+- **Design (X11):** `xclip -selection clipboard -target UTF8_STRING`, with `-in` or `-out`.
+- **Design (macOS):** `LC_ALL=en_US.UTF-8`, because `pbcopy` and `pbpaste` convert text with the encoding of the locale.
+- **Design (Linux):** Wayland if `WAYLAND_DISPLAY` is set and the two tools are in `PATH`. If not, X11 if `DISPLAY` is set and `xclip` is in `PATH`. If not, an error that names the packages.
+
+
+### Password store
+
+- **Design:** one item with the service `automail` and the account `<user name> at <host>`, e.g. `ky@icloud.com at imap.mail.me.com`.
+- **Design:** `automail password` runs the tool on the terminal, and the tool asks for the password. Automail never sees what the user types.
+- **Design:** if the lookup fails for any reason, the error says that Automail could not get the password, and tells the user to run `automail password`. I did not find a documented status for "not found" in `security`, so Automail does not depend on one. The tool writes its own message to the terminal, so a different problem (e.g. a locked keyring) is visible too.
+- **Design:** the lookup removes one line break at the end, because `security … -w` writes one.
+
+
+### `posix_spawn` instead of `Foundation.Process`
+
+- **Problem:** on Linux, `Foundation.Process` gives a socket to the tool, and sees the end of the tool only when no process has that socket open ([swift-corelibs-foundation issue #4795](https://github.com/swiftlang/swift-corelibs-foundation/issues/4795)). A process that the tool leaves in the background also has the socket. My first version used `Process`, and the test with a fake `wl-copy` that leaves `sleep 20` in the background took 20.0 s. The real `wl-copy` stays in the background until the user copies something new, so Automail would stop after it copied the batch.
+- **Design:** `ExternalTool` starts tools with `posix_spawn`, and waits only for the tool with `waitpid`. The two ends of each pipe close when a tool starts (`FD_CLOEXEC`), so a tool never has the write end of its own input. The tool gets the default action for `SIGPIPE`, which Automail ignores. A stream that the tool does not need is `/dev/null`, and its standard error is the terminal.
+- **Evidence:** `copyDoesNotWaitForABackgroundProcess` now passes in less than 1 s. `toolThatEndsBeforeItReadsIsAnError` shows that a tool that ends early gives an error, and does not stop Automail.
+- **Limits:** the program must ignore `SIGPIPE`. `output()` waits for the end of the output, so a tool that leaves a background process with its output open would block it. The tools that Automail reads from do not stay in the background, as far as I know.
+- **Rejected alternatives:** the swift-subprocess package: a new dependency, and I did not check how it waits for a process on Linux.
+
+
+### Tests
+
+- **Design:** the suite runs one test at a time. In one run, a test could not start its script ("Text file busy"): a different test started a process while the first test wrote the script, and that process had the script open for writing.

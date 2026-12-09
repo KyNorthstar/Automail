@@ -44,14 +44,25 @@ let package = Package(
             ],
         ),
         
+        .target(
+            name: "AutomailPlatform",
+            dependencies: [
+                "AutomailCore",
+            ],
+        ),
+        
         .executableTarget(
             name: "automail",
             dependencies: [
-                "AutomailCore"
+                "AutomailCore",
+                "AutomailImap",
+                "AutomailPlatform",
             ],
         ),
         
         .testTarget(name: "AutomailCoreTests", dependencies: ["AutomailCore"]),
+        
+        .testTarget(name: "AutomailPlatformTests", dependencies: ["AutomailCore", "AutomailPlatform"]),
         
         .testTarget(
             name: "AutomailImapTests",
