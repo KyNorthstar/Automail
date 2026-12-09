@@ -42,7 +42,7 @@ public struct ImapMailProvider: MailProvider {
     ///   - password: The password for the account, e.g. an app-specific password for iCloud Mail
     public init(server: Configuration.Server, password: String) {
         self.init(connection: IMAPConnection.Configuration(hostname: server.host,
-                                                           port: UInt16(clamping: server.port),
+                                                           port: server.port,
                                                            useTLS: true,
                                                            logging: .noLogging),
                   serverName: server.host,
@@ -62,10 +62,10 @@ public struct ImapMailProvider: MailProvider {
     
     public func readInbox(choosing choose: @escaping @Sendable (InboxListing) -> [MessageId]) async throws -> InboxRead {
         try await withSession { session in
-            let version = try await session.openInbox(readOnly: true)
-            let listing = InboxListing(version: version, ids: try await session.allMessageIds())
+            let inbox = try await session.openInbox(readOnly: true)
+            let listing = InboxListing(version: inbox.version, ids: try await session.allMessageIds(messageCount: inbox.messageCount))
             let chosenIds = choose(listing)
-            let messages = try await session.headers(of: chosenIds)
+            let messages = try await session.messages(chosenIds)
             
             return InboxRead(listing: listing, messages: chosenIds.compactMap { messages[$0] })
         }
@@ -73,12 +73,16 @@ public struct ImapMailProvider: MailProvider {
     
     
     public func move(_ moves: [PlannedMove], inboxVersion: UInt32) async throws -> MoveReport {
-        try await withSession { session in
+        if moves.isEmpty {
+            return MoveReport(results: [])
+        }
+        
+        return try await withSession { session in
             let method = try MoveMethod(capabilities: session.capabilities)
             let mailboxes = try await session.mailboxes()
             let destinations = try moves.map { try mailboxes.mailbox(named: $0.mailbox) }
             
-            guard inboxVersion == (try await session.openInbox(readOnly: false)) else {
+            guard inboxVersion == (try await session.openInbox(readOnly: false)).version else {
                 throw MailError.inboxChanged
             }
             

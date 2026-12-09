@@ -129,7 +129,7 @@ public struct Configuration: Sendable, Equatable {
         let server = Server(
             host: reader.text(["server", "host"], default: defaults.server.host, isValid: \.isValidHost,
                               rule: "must be a host name, e.g. `\"imap.mail.me.com\"`"),
-            port: reader.integer(["server", "port"], default: defaults.server.port, range: 1...65535),
+            port: reader.integer(["server", "port"], default: defaults.server.port, range: 1...UInt16.max),
             username: reader.text(["server", "username"], default: defaults.server.username, isValid: \.isValidUsername,
                                   rule: "must be your user name for the IMAP server, e.g. `\"name@icloud.com\"`. "
                                     + "It must not be empty, start with `-`, or contain spaces"))
@@ -166,14 +166,14 @@ public struct Configuration: Sendable, Equatable {
         public var host: String
         
         /// The port of the IMAP server. Automail always uses TLS, so this is usually `993`.
-        public var port: Int
+        public var port: UInt16
         
         /// The user name for the IMAP server.
         public var username: String
         
         
         /// Creates server settings.
-        public init(host: String, port: Int, username: String) {
+        public init(host: String, port: UInt16, username: String) {
             self.host = host
             self.port = port
             self.username = username
@@ -340,13 +340,13 @@ private struct SettingsReader {
     
     
     /// Reads a setting that is a whole number in a range.
-    mutating func integer(_ path: [String], default defaultValue: Int, range: ClosedRange<Int>) -> Int {
+    mutating func integer<Number: FixedWidthInteger>(_ path: [String], default defaultValue: Number, range: ClosedRange<Number>) -> Number {
         switch value(at: path) {
         case nil:
             return defaultValue
             
         case .integer(let value)?:
-            if let number = Int(exactly: value), range.contains(number) {
+            if let number = Number(exactly: value), range.contains(number) {
                 return number
             }
             else {

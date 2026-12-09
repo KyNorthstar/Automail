@@ -7,13 +7,16 @@ import Testing
 
 
 
-/// Protects the IMAP promises: reading changes nothing, and a move uses only safe commands, after all checks pass.
+/// Protects the IMAP promises: reading changes nothing, any inbox can be read, and a move uses only safe commands, after all checks pass.
 ///
 /// Each test runs against ``FakeImapServer``, and compares the exact commands that the server received.
 struct ImapMailProviderTests {
     
     /// The command that starts each session.
     private let login = #"LOGIN "ky@icloud.com" "app-specific-password""#
+    
+    /// The command that asks for the header fields of messages 5 and 9.
+    private let fetchHeaderFields = #"UID FETCH 5,9 (UID INTERNALDATE BODY.PEEK[HEADER.FIELDS ("FROM" "TO" "SUBJECT")])"#
     
     /// The messages to move in the move tests.
     private let moves = [
@@ -37,14 +40,14 @@ struct ImapMailProviderTests {
     
     @Test
     func readingUsesOnlyCommandsThatChangeNothing() async throws {
-        let (inbox, commands) = try await FakeImapServer.withServer(script: Script.reading) { server in
+        let (inbox, commands) = try await FakeImapServer.withServer(script: Script.reading()) { server in
             let inbox = try await provider(socketPath: server.socketPath).readInbox { listing in
                 Array(listing.ids.sorted(by: >).prefix(2))
             }
             return (inbox, server.commands)
         }
         
-        #expect([login, #"EXAMINE "INBOX""#, "UID SEARCH ALL", "UID FETCH 5,9 (UID INTERNALDATE ENVELOPE)", "LOGOUT"] == commands)
+        #expect([login, #"EXAMINE "INBOX""#, "UID FETCH 1:* (UID)", fetchHeaderFields, "LOGOUT"] == commands)
         #expect(InboxListing(version: 7, ids: [3, 5, 9].map { MessageId(rawValue: $0) }) == inbox.listing)
         #expect([9, 5].map { MessageId(rawValue: $0) } == inbox.messages.map(\.id))
     }
@@ -52,7 +55,7 @@ struct ImapMailProviderTests {
     
     @Test
     func headerFieldsStayRawBytes() async throws {
-        let inbox = try await FakeImapServer.withServer(script: Script.reading) { server in
+        let inbox = try await FakeImapServer.withServer(script: Script.reading()) { server in
             try await provider(socketPath: server.socketPath).readInbox { _ in [9, 5].map { MessageId(rawValue: $0) } }
         }
         
@@ -73,14 +76,113 @@ struct ImapMailProviderTests {
     
     @Test
     func emptyInboxNeedsNoFetch() async throws {
-        let commands = try await FakeImapServer.withServer(script: Script.reading(searchResult: "* SEARCH")) { server in
+        let commands = try await FakeImapServer.withServer(script: Script.reading(messageCount: 0)) { server in
             let inbox = try await provider(socketPath: server.socketPath).readInbox { listing in listing.ids }
             
+            #expect([] == inbox.listing.ids)
             #expect([] == inbox.messages)
             return server.commands
         }
         
-        #expect([login, #"EXAMINE "INBOX""#, "UID SEARCH ALL", "LOGOUT"] == commands)
+        #expect([login, #"EXAMINE "INBOX""#, "LOGOUT"] == commands)
+    }
+    
+    
+    @Test
+    func largeInboxIsListed() async throws {
+        let listing = (1...5_000).map { "* \($0) FETCH (UID \($0 * 2))" }
+        let header = Script.headerResponse(sequence: 5_000, uid: 10_000, header: "Subject: Newest\r\n\r\n")
+        let script = Script.reading(messageCount: 5_000, listing: listing, headers: [header])
+        
+        let inbox = try await FakeImapServer.withServer(script: script) { server in
+            try await provider(socketPath: server.socketPath).readInbox { listing in Array(listing.ids.suffix(1)) }
+        }
+        
+        #expect(5_000 == inbox.listing.ids.count)
+        #expect([Array("Newest".utf8)] == inbox.messages.map(\.subject))
+    }
+    
+    
+    @Test
+    func largeHeadersDoNotStopTheRead() async throws {
+        let recipients = (1...600).map { "Person \($0) <person\($0)@example.com>" }.joined(separator: ",\r\n ")
+        let subject = String(repeating: "x", count: 5_000)
+        let headers = [
+            Script.headerResponse(sequence: 3, uid: 9, header: "To: \(recipients)\r\nSubject: \(subject)\r\n\r\n"),
+            Script.headerResponse(sequence: 2, uid: 5, header: "Subject: Small\r\n\r\n"),
+        ]
+        
+        let inbox = try await FakeImapServer.withServer(script: Script.reading(headers: headers)) { server in
+            try await provider(socketPath: server.socketPath).readInbox { _ in [9, 5].map { MessageId(rawValue: $0) } }
+        }
+        
+        #expect([600, 0] == inbox.messages.map(\.to.count))
+        #expect([Array(subject.utf8), Array("Small".utf8)] == inbox.messages.map(\.subject))
+    }
+    
+    
+    @Test
+    func headerAfterTheLimitIsCut() async throws {
+        let padding = String(repeating: "y", count: FetchedMessages.maximumHeaderLength)
+        let header = "From: first@example.com\r\nX-Padding: \(padding)\r\nTo: late@example.com\r\n\r\n"
+        let script = Script.reading(headers: [Script.headerResponse(sequence: 3, uid: 9, header: header)])
+        
+        let inbox = try await FakeImapServer.withServer(script: script) { server in
+            try await provider(socketPath: server.socketPath).readInbox { _ in [MessageId(rawValue: 9)] }
+        }
+        
+        #expect([[MailAddress(name: nil, address: "first@example.com")]] == inbox.messages.map(\.from))
+        #expect([[]] == inbox.messages.map(\.to))
+    }
+    
+    
+    @Test
+    func messageWithoutHeaderHasEmptyFields() async throws {
+        let headers = [#"* 3 FETCH (UID 9 INTERNALDATE "08-Dec-2026 14:02:11 -0700" BODY[HEADER.FIELDS (FROM TO SUBJECT)] NIL)"#]
+        
+        let inbox = try await FakeImapServer.withServer(script: Script.reading(headers: headers)) { server in
+            try await provider(socketPath: server.socketPath).readInbox { _ in [MessageId(rawValue: 9)] }
+        }
+        
+        #expect([InboxMessage(id: MessageId(rawValue: 9),
+                              received: Date(timeIntervalSince1970: 1_796_763_731),
+                              from: [],
+                              to: [],
+                              subject: nil)] == inbox.messages)
+    }
+    
+    
+    @Test
+    func serverThatRefusesTheFieldListGivesTheWholeHeader() async throws {
+        let header = "Received: from somewhere\r\nFrom: Ky <ky@example.com>\r\nDKIM-Signature: a=b\r\nSubject: Whole\r\n\r\n"
+        let wholeHeader = Script.headerResponse(sequence: 3, uid: 9, header: header, section: "BODY[HEADER]")
+        let script = Script.reading(headers: ["TAG BAD Unknown section"], wholeHeaders: [wholeHeader])
+        
+        let (inbox, commands) = try await FakeImapServer.withServer(script: script) { server in
+            let inbox = try await provider(socketPath: server.socketPath).readInbox { _ in [MessageId(rawValue: 9)] }
+            return (inbox, server.commands)
+        }
+        
+        #expect([
+            login,
+            #"EXAMINE "INBOX""#,
+            "UID FETCH 1:* (UID)",
+            #"UID FETCH 9 (UID INTERNALDATE BODY.PEEK[HEADER.FIELDS ("FROM" "TO" "SUBJECT")])"#,
+            "UID FETCH 9 (UID INTERNALDATE BODY.PEEK[HEADER])",
+            "LOGOUT",
+        ] == commands)
+        #expect([[MailAddress(name: Array("Ky".utf8), address: "ky@example.com")]] == inbox.messages.map(\.from))
+        #expect([Array("Whole".utf8)] == inbox.messages.map(\.subject))
+    }
+    
+    
+    @Test
+    func refusedHeaderFetchIsAnError() async throws {
+        try await FakeImapServer.withServer(script: Script.reading(headers: ["TAG NO Mailbox busy"])) { server in
+            await #expect(throws: MailError.serverRefused(command: "UID FETCH", reason: "Mailbox busy")) {
+                try await provider(socketPath: server.socketPath).readInbox { listing in listing.ids }
+            }
+        }
     }
     
     
@@ -104,10 +206,29 @@ struct ImapMailProviderTests {
     func greetingThatRefusesIsAnError() async throws {
         try await FakeImapServer.withServer(greeting: "* BYE Too many connections", script: { _ in [] }) { server in
             await #expect(throws: MailError.cannotConnect(server: "the test server",
-                                                          reason: "The server sent Too many connections")) {
+                                                          reason: "The server refused the connection: Too many connections")) {
                 try await provider(socketPath: server.socketPath).readInbox { listing in listing.ids }
             }
         }
+    }
+    
+    
+    @Test
+    func greetingThatLogsInForAutomailIsRefused() async throws {
+        let commands = try await FakeImapServer.withServer(greeting: "* PREAUTH Logged in as someone", script: { _ in [] }) { server in
+            let error = await #expect(throws: MailError.self) {
+                try await provider(socketPath: server.socketPath).readInbox { listing in listing.ids }
+            }
+            
+            guard case .cannotConnect(server: "the test server", reason: _)? = error else {
+                Issue.record("Expected cannotConnect, but got \(String(describing: error))")
+                return server.commands
+            }
+            
+            return server.commands
+        }
+        
+        #expect([] == commands)
     }
     
     
@@ -125,6 +246,14 @@ struct ImapMailProviderTests {
     
     
     // MARK: Moving
+    
+    @Test
+    func emptyPlanDoesNotConnect() async throws {
+        let report = try await provider(socketPath: "/tmp/automail-no-such-server.sock").move([], inboxVersion: 7)
+        
+        #expect([] == report.results)
+    }
+    
     
     @Test
     func moveUsesUidMoveWhenTheServerSupportsIt() async throws {
@@ -265,37 +394,71 @@ struct ImapMailProviderTests {
 /// Scripts for ``FakeImapServer`` that act like iCloud Mail, with small changes for each test.
 private enum Script {
     
-    /// A server for reading, with three messages in the inbox.
-    static let reading = reading(searchResult: "* SEARCH 3 5 9")
+    /// A `FETCH` response with a header, as a server sends it: the header is a literal (`{count}`, a line break, and the bytes).
+    ///
+    /// - Parameters:
+    ///   - sequence: The sequence number of the message
+    ///   - uid: The UID of the message
+    ///   - internalDate: When the server received the message
+    ///   - header: The raw header, with CRLF line breaks and the empty line at the end
+    ///   - section: The name of the section, as the server gives it
+    static func headerResponse(sequence: Int,
+                               uid: Int,
+                               internalDate: String = "08-Dec-2026 14:02:11 -0700",
+                               header: String,
+                               section: String = "BODY[HEADER.FIELDS (FROM TO SUBJECT)]") -> String {
+        #"* \#(sequence) FETCH (UID \#(uid) INTERNALDATE "\#(internalDate)" \#(section) {\#(header.utf8.count)}"#
+            + "\r\n" + header + ")"
+    }
     
     
-    /// A server for reading, with the given response to `UID SEARCH ALL`.
-    static func reading(searchResult: String) -> @Sendable (String) -> [String] {
+    /// A server for reading. By default, its inbox has the messages 3, 5, and 9, and it gives the headers of 9 and 5.
+    ///
+    /// - Parameters:
+    ///   - messageCount: The number in the `EXISTS` response
+    ///   - listing: The response lines to `UID FETCH 1:* (UID)`, without the tagged response
+    ///   - headers: The response lines to the `FETCH` of the header fields. A line that starts with `TAG` replaces the tagged `OK`
+    ///   - wholeHeaders: The response lines to the `FETCH` of the whole header
+    static func reading(messageCount: Int = 3,
+                        listing: [String] = ["* 1 FETCH (UID 3)", "* 2 FETCH (UID 5)", "* 3 FETCH (UID 9)"],
+                        headers: [String] = defaultHeaders,
+                        wholeHeaders: [String] = []) -> @Sendable (String) -> [String] {
         { command in
             switch command {
             case let login where login.hasPrefix("LOGIN "):
-                ["TAG OK [CAPABILITY IMAP4rev1 UIDPLUS] Logged in"]
+                return ["TAG OK [CAPABILITY IMAP4rev1 UIDPLUS] Logged in"]
                 
             case #"EXAMINE "INBOX""#:
-                ["* 3 EXISTS", "* OK [UIDVALIDITY 7] UIDs valid", "TAG OK [READ-ONLY] EXAMINE completed"]
+                return ["* \(messageCount) EXISTS", "* OK [UIDVALIDITY 7] UIDs valid", "TAG OK [READ-ONLY] EXAMINE completed"]
                 
-            case "UID SEARCH ALL":
-                [searchResult, "TAG OK SEARCH completed"]
+            case "UID FETCH 1:* (UID)":
+                return listing + ["TAG OK FETCH completed"]
                 
-            case let fetch where fetch.hasPrefix("UID FETCH "):
-                [
-                    #"* 3 FETCH (FLAGS (\Seen))"#,
-                    #"* 4 FETCH (UID 77 FLAGS ())"#,
-                    #"* 3 FETCH (UID 9 INTERNALDATE "08-Dec-2026 14:02:11 -0700" ENVELOPE ("Tue, 08 Dec 2026 14:02:11 -0700" "=?UTF-8?Q?Robot_camo?= is back" (("dbrand" NIL "hello" "dbrand.com")) (("dbrand" NIL "hello" "dbrand.com")) (("dbrand" NIL "hello" "dbrand.com")) ((NIL NIL "ky" "icloud.com")) NIL NIL NIL "<1@dbrand.com>"))"#,
-                    #"* 2 FETCH (UID 5 INTERNALDATE "07-Dec-2026 09:00:00 +0000" ENVELOPE (NIL NIL ((NIL NIL "noreply" "example.com")) NIL NIL ((NIL NIL "undisclosed-recipients" NIL)(NIL NIL NIL NIL)) NIL NIL NIL NIL))"#,
-                    "TAG OK FETCH completed",
-                ]
+            case let fetch where fetch.hasPrefix("UID FETCH ") && fetch.contains("HEADER.FIELDS"):
+                return (headers.last?.hasPrefix("TAG ") ?? false) ? headers : headers + ["TAG OK FETCH completed"]
+                
+            case let fetch where fetch.hasPrefix("UID FETCH ") && fetch.hasSuffix("BODY.PEEK[HEADER])"):
+                return wholeHeaders + ["TAG OK FETCH completed"]
                 
             default:
-                ["TAG BAD Unexpected command"]
+                return ["TAG BAD Unexpected command"]
             }
         }
     }
+    
+    
+    /// The headers of messages 9 and 5, after `FETCH` responses about other changes, which Automail must ignore.
+    static let defaultHeaders = [
+        #"* 3 FETCH (FLAGS (\Seen))"#,
+        "* 4 FETCH (UID 77 FLAGS ())",
+        headerResponse(sequence: 3,
+                       uid: 9,
+                       header: "From: dbrand <hello@dbrand.com>\r\nTo: ky@icloud.com\r\nSubject: =?UTF-8?Q?Robot_camo?= is back\r\n\r\n"),
+        headerResponse(sequence: 2,
+                       uid: 5,
+                       internalDate: "07-Dec-2026 09:00:00 +0000",
+                       header: "From: noreply@example.com\r\nTo: undisclosed-recipients:;\r\n\r\n"),
+    ]
     
     
     /// A server for moving.

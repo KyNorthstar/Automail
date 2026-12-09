@@ -184,3 +184,57 @@ There is no issue for this work. A maintainer must create one, and then rename t
 - **Purpose:** test the real IMAP code and swift-nio-imap without a network.
 - **Design:** a SwiftNIO server on a UNIX domain socket in `/tmp`. The path is short, because a socket path has a limit of about 104 bytes on macOS. Each test gives a script of responses, and compares the commands that the server received.
 - **Limits:** it does not support IMAP literals, so the test user name and password do not need them.
+
+
+
+## 2026-12-08 — Header fields as raw text, and the list of messages with `FETCH`
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+**Confidence:** high for the limits and for the new design, because tests against the fake server show each of them. I could not test with iCloud Mail, so I do not know which of the two header requests iCloud Mail accepts.
+
+
+### The problem with `ENVELOPE` and `UID SEARCH ALL`
+
+The first version asked for `ENVELOPE`, and listed the inbox with `UID SEARCH ALL`. These have a defect for large data:
+
+- `IMAPConnection` of swift-nio-imap 0.5.0 creates `IMAPClientHandler()` with its default limits. It keeps at most 8,192 bytes of a response that it did not parse yet (`IMAPDefaults.lineLengthLimit`), and a literal can have at most 4,096 bytes (`IMAPDefaults.literalSizeLimit`). `IMAPConnection.Configuration` cannot change these limits.
+- An `ENVELOPE` is one attribute, so the library must keep all of it. A temporary test with an `ENVELOPE` of 300 recipients (about 15 KB) failed with `PayloadTooLargeError`, and the connection closed.
+- A temporary test with a subject of 5,000 bytes, sent as a literal, failed with `ExceededLiteralSizeLimitError(actualCount: 5000, maximumCount: 4096)`.
+- A temporary test of `UID SEARCH ALL` with 200,000 UIDs failed with `PayloadTooLargeError`. With 3,000 UIDs it worked. I did not find the exact limit, which can depend on how the bytes arrive.
+
+Thus, one message from any sender could stop all reads. Automail shows the newest messages first, so the same message comes back at each run.
+
+
+### Header fields as raw text
+
+- **Design:** `UID FETCH` asks for `BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT)]`. The library gives a body section in parts of any size (`streamingBytes`), so its limits do not apply. In a temporary test, 22,588 bytes of header arrived whole. `largeHeadersDoNotStopTheRead` (600 recipients and a subject of 5,000 bytes) is the permanent test.
+- **Design:** `MessageHeader` in `AutomailCore` reads `From`, `To`, and `Subject` from the raw text: address lists of RFC 5322 (section 3.4), with the obsolete forms of its section 4.4 (e.g. routes, and spaces around periods) and the UTF-8 of RFC 6532. The senders write this text, so the parser never fails. After a part that it cannot read, it continues at the next comma. `Message Header Tests.swift` has the tests, with damaged headers.
+- **Design:** the library sends the field names as quoted strings: `HEADER.FIELDS ("FROM" "TO" "SUBJECT")`. RFC 3501 allows this (`header-fld-name = astring`). But servers have refused unusual forms of this section before, e.g. imap.mail.ru in [Geary bug 714902](https://bugzilla.gnome.org/show_bug.cgi?id=714902). Thus, if the server answers `BAD`, Automail asks for the whole header (`BODY.PEEK[HEADER]`), and reads the same three fields from it. `serverThatRefusesTheFieldListGivesTheWholeHeader` is the test. If the server answers `NO`, Automail stops with an error.
+- **Design:** a body section with `PEEK` does not set `\Seen` (RFC 3501, section 6.4.5), and the header is not the body. Thus, the promises in `SafeCommand` do not change.
+- **Limits:** Automail keeps at most 131,072 bytes of header for each message (`FetchedMessages.maximumHeaderLength`), so a message with a very large header cannot use much memory. The fields after the limit are lost (`headerAfterTheLimitIsCut`). With the whole header, a message whose `From` comes after 131,072 bytes of other fields shows no sender. I expect real headers to be much smaller, but I did not measure this.
+
+
+### The list of messages
+
+- **Design:** `UID FETCH 1:* (UID)` gives one short response for each message. A temporary test with 200,000 messages passed. It took 49 s in a debug build in my environment, which includes the time of the fake server, so this number is not the time with a real server. `largeInboxIsListed` (5,000 messages) is the permanent test.
+- **Design:** if the inbox is empty (`EXISTS` is `0`), Automail sends no `FETCH` (`emptyInboxNeedsNoFetch`).
+- **Limits:** the responses of other commands still have the limits of the library, e.g. a mailbox name longer than 4,096 bytes in the response to `LIST`. I expect that no real server sends one.
+
+
+### Rejected alternatives
+
+- Larger limits in the IMAP library: `IMAPConnection` creates its handler itself. A fork of swift-nio-imap is a large dependency to maintain.
+- `ENVELOPE`, with a new connection that skips each message that fails: after the error, the connection is closed, and Automail does not know which message caused it.
+- `ESEARCH` (RFC 4731), which gives the UIDs as ranges: it needs a capability that I could not confirm for iCloud Mail, so Automail needs `FETCH` anyway.
+- Only `BODY.PEEK[HEADER]`: each server accepts it, but the server then sends all header fields, e.g. the `Received` lines. Automail asks for less data first.
+
+
+### Other changes in this commit
+
+- A `PREAUTH` greeting means that the server logged in before Automail sent the user name. Automail refuses it, because it must use only the account in its settings (`greetingThatLogsInForAutomailIsRefused`).
+- `move(_:inboxVersion:)` with an empty plan does not connect (`emptyPlanDoesNotConnect`).
+- Each response goes to a handler and is not kept, so a large response uses little memory.
+- `Configuration.Server.port` is now `UInt16`. Before, the provider used `UInt16(clamping:)`, which can change an invalid port into a different valid port without an error.
+- `FakeImapServer` removes its socket file when it stops.

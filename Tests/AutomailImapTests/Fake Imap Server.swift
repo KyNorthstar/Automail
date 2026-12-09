@@ -35,13 +35,23 @@ final class FakeImapServer: Sendable {
         
         do {
             let result = try await body(server)
-            try await server.channel.close()
+            try await server.close()
             return result
         }
         catch {
-            try? await server.channel.close()
+            try? await server.close()
             throw error
         }
+    }
+    
+    
+    /// Stops listening, and removes the socket file.
+    private func close() async throws {
+        defer {
+            try? FileManager.default.removeItem(atPath: socketPath)
+        }
+        
+        try await channel.close()
     }
     
     
