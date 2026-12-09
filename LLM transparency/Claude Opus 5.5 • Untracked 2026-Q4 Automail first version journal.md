@@ -335,3 +335,42 @@ In a new directory with a space in its name, with fake `secret-tool`, `wl-copy`,
 5. `automail password` without `secret-tool` in `PATH` said which package to install, with the status 1. With the fake `secret-tool`, it ran `secret-tool store --label=Automail password for ky@icloud.com at 127.0.0.1 service automail account ky@icloud.com at 127.0.0.1`.
 6. `automail` without `WAYLAND_DISPLAY` and `DISPLAY` said which packages to install, with the status 1.
 7. `automail` with `WAYLAND_DISPLAY` got the password with `secret-tool lookup`, and tried to connect.
+
+
+
+## 2026-12-08 — Documentation, and notes for the maintainers
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+**Confidence:** high for the facts in the new parts of `README.md`, which I checked against the code and against the sources below. I wrote them in the style of ASD-STE100, but I could not run the checker of the STE word list, because the reference files are in a different Claude Project. Thus, the vocabulary is not verified.
+
+
+### `README.md`
+
+- **Purpose:** tell a user what Automail does, what it never does, and how to set it up and use it.
+- **Design:** new sections: "What Automail does", "Safety", "Requirements", "Setup", "Use", and "Settings". The text of Ky above and below them did not change.
+- **Evidence for the commands:**
+    - `pacman`: `--sync`, `--refresh`, `--sysupgrade`, and `--needed` are in the [pacman man page](https://man.archlinux.org/man/pacman.8.en.html). The man page says that `--refresh` "should typically be used each time you use `--sysupgrade`".
+    - Packages: `secret-tool` is in the package [libsecret](https://archlinux.org/packages/core/x86_64/libsecret/files/), and [xclip](https://archlinux.org/packages/extra/x86_64/xclip) and wl-clipboard are packages in the Arch Linux repository "extra".
+    - KDE Wallet supports the Secret Service since KDE Frameworks 5.97.0, says the [ArchWiki](https://wiki.archlinux.org/title/KDE_Wallet).
+    - `swift run --configuration release`: from `swift run --help` of Swift 6.4.3.
+    - App-specific passwords: [Apple Support 102654](https://support.apple.com/102654).
+
+
+### `LLM transparency/README.md`
+
+- **Design:** two new lines in the list of models: Sonnet 5.5 for `TextSanitizer`, and Opus 5.5 for this work.
+
+
+### Notes for the maintainers
+
+I did not change these, because they are not part of this work, or because only Ky can decide:
+
+1. This journal and the journal of `TextSanitizer` are "Untracked". Please create an issue for each, and rename each file with its issue number.
+2. `CONTRIBUTING.md` asks for PRs to the `nightly` branch, but the repository has no `nightly` branch. I used `production` as the base.
+3. `CONTRIBUTING.md` says to open the `.xcodeproj` file, but the repository has no `.xcodeproj`. Xcode can open `Package.swift` directly.
+4. `LLM transparency/README.md` says "Deadass Simple Media Player" in place of "Automail". Its lines "5 Opus" and "5 Sonnet" can be from that project too.
+5. `README.md` says "wrote the some of it", which can be a typo for "wrote some of it".
+6. `README.md` says that Ky reviewed all of the code. If this work goes into `production` without a review, that sentence is not true for it. `LLM transparency/README.md` already says that some code was accepted without a review.
+7. Nothing in this work ran on macOS, or with a real mail server. The first real run is the first test of these parts: the TLS connection, the response of iCloud Mail to `BODY.PEEK[HEADER.FIELDS ("FROM" "TO" "SUBJECT")]`, the keychain, and `pbcopy` and `pbpaste`.
