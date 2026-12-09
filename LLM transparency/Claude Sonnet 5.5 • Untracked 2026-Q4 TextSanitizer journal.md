@@ -119,3 +119,29 @@ This section was written after commit `0611236`. It describes the code at commit
 - **Design:** the instructions ask for the purpose, the design, and the evidence for each thing in the code.
 - **Evidence:** the patch applies to commit `d151256`. This journal is the first test of the new instructions.
 - **Limits:** a service can continue to stop a response.
+
+
+
+## 2026-12-08 — Style selectors after keycap bases
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+This section corrects the known defect in the `removingHiddenScalars()` section above.
+
+**Confidence:** I built the package and ran the tests with Swift 6.4.3 on Ubuntu 24.04 (x86_64). All tests pass. I did not build on macOS.
+
+
+### `keycapBases` and `combiningEnclosingKeycap`
+
+- **Problem:** a style selector stayed after each scalar with the Unicode emoji property. Digits, `#`, and `*` have that property. Thus, `"1\u{FE0F}2"` kept an invisible scalar between the two digits. Before this change, these new cases of `hiddenScalarsAreRemoved` failed: `"1\u{FE0F}2\u{FE0E}3"`, `"#\u{FE0F}*\u{FE0E}x"`, and `"9\u{FE0F}"`.
+- **Purpose:** keep a style selector after these 12 scalars only when it is part of a keycap emoji, e.g. `1️⃣`.
+- **Design:** after a scalar in `keycapBases`, a style selector stays only when `combiningEnclosingKeycap` (`U+20E3`) comes next. The `switch` case with the `where` clause comes before the general case. Thus, the general case does not see the 12 keycap bases. Other emoji keep their style selectors, e.g. `©️`.
+- **Evidence:** the three new cases of `hiddenScalarsAreRemoved`. The new cases of `visibleTextDoesNotChange` make sure that `#️⃣ *️⃣ 0⃣` and `©️ ®️ ™️` do not change. In the Unicode emoji data, a digit with `U+FE0F` is an emoji sequence only together with `U+20E3` ([Unicode mailing list, 2024-05](https://corp.unicode.org/pipermail/unicode/2024-May/010926.html), which quotes `emoji-variation-sequences.txt` and `emoji-sequences.txt`).
+- **Limits:** a keycap base with a style selector, but without `U+20E3`, loses the style selector. Some systems show such a sequence as an emoji, but Unicode does not list it as one.
+
+
+### Doc comment of `removingHiddenScalars()`
+
+- **Problem:** the doc comment said that the function collapses runs of white space. It does not.
+- **Design:** the doc comment now says what the function does: it changes each white space scalar to a space. `sanitizing(_:)` collapses the runs.

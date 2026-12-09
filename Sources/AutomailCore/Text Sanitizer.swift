@@ -86,7 +86,7 @@ private extension Character {
 
 private extension String.UnicodeScalarView {
     
-    /// Collapses all whitespace runs to a single plain space character, and removes control and invisible scalars.
+    /// Changes each white space scalar to a plain space, and removes control and invisible scalars.
     ///
     /// Invisible scalars that are a necessary part of an emoji stay.
     func removingHiddenScalars() -> [Unicode.Scalar] {
@@ -127,6 +127,14 @@ private extension Unicode.Scalar {
     /// The text style selector and the emoji style selector.
     static let styleSelectors: ClosedRange<Self> = "\u{FE0E}"..."\u{FE0F}"
     
+    /// The scalars that can start a keycap emoji, e.g. `1️⃣`.
+    ///
+    /// These have the Unicode emoji property, but a style selector after one of them is part of an emoji only before ``combiningEnclosingKeycap``.
+    static let keycapBases: Set<Self> = ["#", "*", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    
+    /// Draws a keycap around the scalar before it.
+    static let combiningEnclosingKeycap: Self = "\u{20E3}"
+    
     
     /// Whether a reader cannot see this scalar, or a terminal can obey it as a command.
     var isHidden: Bool {
@@ -155,6 +163,9 @@ private extension Unicode.Scalar {
     ///   - next: The scalar after this one in the source text, or `nil` at the end.
     func isPartOfEmoji(after previous: Self?, before next: Self?) -> Bool {
         switch (previous, self) {
+        case (.some(let previous), Self.styleSelectors) where Self.keycapBases.contains(previous):
+            return Self.combiningEnclosingKeycap == next
+            
         case (.some(let previous), Self.styleSelectors):
             return previous.properties.isEmoji
             

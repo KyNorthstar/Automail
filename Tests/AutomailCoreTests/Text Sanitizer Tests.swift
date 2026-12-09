@@ -35,6 +35,9 @@ struct TextSanitizerTests {
         ("hi\u{E0041}\u{E0042}", "hi"),
         ("a \u{200B} b", "a b"),
         ("\u{200D}😀\u{200D}", "😀"),
+        ("1\u{FE0F}2\u{FE0E}3", "123"),
+        ("#\u{FE0F}*\u{FE0E}x", "#*x"),
+        ("9\u{FE0F}", "9"),
     ])
     func hiddenScalarsAreRemoved(input: String, expected: String) {
         #expect(Array(expected.unicodeScalars) == Array(sanitizer.sanitizing(input).unicodeScalars))
@@ -48,6 +51,8 @@ struct TextSanitizerTests {
         "🏴󠁧󠁢󠁳󠁣󠁴󠁿 🇰🇷",
         "면접 시간 안내",
         "Señor Müller: cafe\u{301}",
+        "#\u{FE0F}\u{20E3} *\u{FE0F}\u{20E3} 0\u{20E3}",
+        "©\u{FE0F} ®\u{FE0F} ™\u{FE0F}",
     ])
     func visibleTextDoesNotChange(input: String) {
         #expect(Array(input.unicodeScalars) == Array(sanitizer.sanitizing(input).unicodeScalars))
