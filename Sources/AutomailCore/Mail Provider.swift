@@ -133,6 +133,9 @@ public enum MailError: Error, Equatable, CustomStringConvertible {
     /// The server gave new identifiers to the messages in the inbox after Automail read them.
     case inboxChanged
     
+    /// The server copied messages to a mailbox, but did not remove them from the inbox. The messages are in both mailboxes.
+    case copiedButNotRemoved(mailbox: String, reason: String)
+    
     /// The server sent a response that Automail did not expect.
     case unexpectedResponse(reason: String)
     
@@ -156,6 +159,9 @@ public enum MailError: Error, Equatable, CustomStringConvertible {
             
         case .inboxChanged:
             "The inbox changed after Automail read it. Automail moved no message. Run Automail again."
+            
+        case .copiedButNotRemoved(mailbox: let mailbox, reason: let reason):
+            "The messages are in the inbox and also in \"\(mailbox)\", because the server did not remove them from the inbox: \(reason)"
             
         case .unexpectedResponse(reason: let reason):
             "The server sent a response that Automail did not expect: \(reason)"

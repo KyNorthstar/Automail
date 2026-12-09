@@ -119,3 +119,68 @@ There is no issue for this work. A maintainer must create one, and then rename t
 
 - **Design:** the package depends on [swift-toml](https://github.com/mattt/swift-toml) 2.3.1 by Mattt, which Ky chose in the plan. Its CI tests Linux.
 - **Design:** `Package.resolved` is in the repository. Thus, each build uses the same versions of the dependencies.
+
+
+
+## 2026-12-08 — IMAP in `AutomailImap`
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+**Confidence:** I built the package and ran all tests with Swift 6.4.3 on Ubuntu 24.04 (x86_64). The 15 IMAP tests run against a fake server on a UNIX domain socket. I could not connect to a real IMAP server from my environment, so no test used iCloud Mail.
+
+
+### The library: `IMAPCommands` of swift-nio-imap 0.5.0
+
+- **Purpose:** an IMAP client on macOS and Linux, with TLS.
+- **Design:** [swift-nio-imap](https://github.com/apple/swift-nio-imap) is Apple's IMAP package. Its `IMAPCommands` module gives an `async` connection (`IMAPConnection`), which does TLS with SwiftNIO SSL and verifies the certificate of the server. Automail depends on `.upToNextMinor(from: "0.5.0")`, because a 0.x version can change its API in a minor version.
+- **Design:** the platform minimum is now macOS 15, because swift-nio-imap needs it. `CONTRIBUTING.md` asks for macOS 27, so this changes nothing for the maintainer.
+- **Rejected alternatives:**
+    - Foundation or Network.framework: Foundation has no TLS socket on Linux, and Network.framework is only on Apple platforms.
+    - [SwiftMail](https://github.com/Cocoanetics/SwiftMail): it is also on swift-nio-imap, but it can also send mail, set flags, and expunge a whole mailbox. A smaller set of commands is easier to make safe.
+- **Limits:** swift-nio-imap brings many packages (e.g. swift-nio-ssl, swift-nio-extras, swift-crypto). Its README says that it is not ready for production systems yet.
+
+
+### `SafeCommand`
+
+- **Purpose:** the promises from the plan: Automail never deletes a message permanently, never sends mail, never reads a body, and never marks a message as read.
+- **Design:** `ImapSession` can send only the cases of `SafeCommand`, so these promises are visible in one list. Reading uses `EXAMINE`, which opens the inbox as read-only, and `UID FETCH` asks only for `UID INTERNALDATE ENVELOPE`. None of these sets `\Seen` (RFC 3501, section 6.4.5).
+- **Design:** there is no case for `EXPUNGE` without `UID`. That command removes every message with `\Deleted` in the mailbox, also messages that a different program marked.
+- **Evidence:** each test in `Imap Mail Provider Tests.swift` compares the exact command lines that the server received, e.g. `UID FETCH 5,9 (UID INTERNALDATE ENVELOPE)`.
+
+
+### `MoveMethod`
+
+- **Purpose:** move messages without a risk to other messages.
+- **Design:** `UID MOVE` (RFC 6851) if the server has `MOVE`. Otherwise, `UID COPY`, then `UID STORE +FLAGS.SILENT (\Deleted)`, then `UID EXPUNGE` of the same messages (RFC 4315), if the server has `UIDPLUS`. Otherwise, Automail refuses before it changes anything.
+- **Evidence for iCloud:** iCloud Mail has `UIDPLUS` but not `MOVE`, in the capability lines of [MailKit issue #970](https://github.com/jstedfast/MailKit/issues/970) and [Mozilla bug 1388461](https://bugzilla.mozilla.org/show_bug.cgi?id=1388461), and in the [SwiftMail README](https://github.com/Cocoanetics/SwiftMail). Thus, iCloud uses `copyThenExpunge`. `moveWithUidplusExpungesOnlyTheCopiedMessages` is the test.
+- **Design:** `STORE` and `EXPUNGE` come only after `COPY` succeeded. If one of them fails, the error says that the messages are in both mailboxes. No message is lost in each case: an interruption at any point leaves the message in the inbox, in the destination, or in both. `failedRemovalAfterCopySaysWhereTheMessagesAre` is the test.
+- **Rejected alternatives:** the copy method of the swift-nio-imap example tool, which ends with `EXPUNGE` of the whole mailbox.
+
+
+### `ImapMailProvider.move(_:inboxVersion:)`
+
+- **Design:** before the first change, it checks the move method, finds each destination mailbox with `LIST`, and compares the `UIDVALIDITY` of the inbox with the version from when Automail read it. If a check fails, nothing moves. The tests `serverWithoutMoveOrUidplusChangesNothing`, `missingMailboxChangesNothing`, and `changedInboxChangesNothing` compare the commands, and no command after the failed check changes the server.
+- **Design:** if one move fails, the next moves continue, and `MoveReport` gives each result. `failedMoveDoesNotStopTheOthers` is the test.
+- **Design:** a mailbox from the settings matches a `LIST` entry by its bytes, or by its decoded name with the separator of the server, e.g. `Entw&APw-rfe` for `Entwürfe`, and `[Gmail]/Spam`. A mailbox with `\Noselect` or `\NonExistent`, and `INBOX`, cannot receive messages.
+- **Evidence for the iCloud names:** recent iCloud logs in [Mozilla bug 1908529](https://bugzilla.mozilla.org/show_bug.cgi?id=1908529) show `* LIST () "/" "Archive"` without `\Archive`, and `* LIST (\Trash) "/" "Deleted Messages"`. [Mozilla bug 1975456](https://bugzilla.mozilla.org/show_bug.cgi?id=1975456) shows `* LIST () "/" "Junk"`. These are the default names in `automail.toml`.
+
+
+### `ImapMailProvider.readInbox(choosing:)`
+
+- **Design:** `EXAMINE`, `UID SEARCH ALL`, then `UID FETCH` of only the chosen messages. It skips `FETCH` if no message is chosen. It ignores `FETCH` responses for messages that it did not ask for, e.g. flag changes from other programs. `readingUsesOnlyCommandsThatChangeNothing` and `emptyInboxNeedsNoFetch` are the tests.
+- **Design (`Envelope Conversion.swift`):** the subject and the display names stay raw bytes for `HeaderPresenter`. A group without members (e.g. `undisclosed-recipients:;`) gives its name. A message date comes from `INTERNALDATE`, which the server sets, not from the `Date` field, which the sender sets.
+
+
+### Sessions and errors
+
+- **Design:** each method opens its own session, and logs out also after an error. Each problem becomes a `MailError` with a sentence for the user. The `LOGIN` uses `IMAPConnection.Configuration.Logging.noLogging`, so the password does not go to a log.
+- **Limits:** Automail uses only TLS on connect (usually port 993). It does not support `STARTTLS` or a connection without encryption.
+- **Limits:** there is no time limit on a command. If a server stops answering, the user can stop Automail with Control-C. Each point of an interruption is safe, as the `MoveMethod` section says.
+
+
+### `FakeImapServer` (tests)
+
+- **Purpose:** test the real IMAP code and swift-nio-imap without a network.
+- **Design:** a SwiftNIO server on a UNIX domain socket in `/tmp`. The path is short, because a socket path has a limit of about 104 bytes on macOS. Each test gives a script of responses, and compares the commands that the server received.
+- **Limits:** it does not support IMAP literals, so the test user name and password do not need them.
