@@ -180,7 +180,7 @@ private extension Unicode.Scalar {
     
     /// This scalar as it appears in a basic TOML string.
     var escapedForToml: String {
-        properties.generalCategory == .control
+        .control == properties.generalCategory
             ? String(format: "\\u%04X", value)
             : String(self)
     }

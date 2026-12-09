@@ -145,7 +145,7 @@ private final class ScriptHandler: ChannelInboundHandler {
         let command = parts.count > 1 ? String(parts[1]) : ""
         log.append(command)
         
-        if command.uppercased() == "LOGOUT" {
+        if "LOGOUT" == command.uppercased() {
             write(["* BYE Logging out", "\(tag) OK LOGOUT completed"], context: context)
             context.close(promise: nil)
         }

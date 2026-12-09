@@ -374,3 +374,14 @@ I did not change these, because they are not part of this work, or because only 
 5. `README.md` says "wrote the some of it", which can be a typo for "wrote some of it".
 6. `README.md` says that Ky reviewed all of the code. If this work goes into `production` without a review, that sentence is not true for it. `LLM transparency/README.md` already says that some code was accepted without a review.
 7. Nothing in this work ran on macOS, or with a real mail server. The first real run is the first test of these parts: the TLS connection, the response of iCloud Mail to `BODY.PEEK[HEADER.FIELDS ("FROM" "TO" "SUBJECT")]`, the keychain, and `pbcopy` and `pbpaste`.
+
+
+
+## 2026-12-08 — Constants first in two test comparisons
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+- **Problem:** two comparisons in the tests had the constant on the right of `==`: one in `Configuration Tests.swift`, and one in `Fake Imap Server.swift`. I found them with a search of all changed Swift files for `== .`, `== "`, and similar patterns.
+- **Design:** the style of the repository puts literals and constants on the left of `==`, e.g. `.control == properties.generalCategory`. No behavior changed.
+- **Evidence:** all 135 tests pass.
