@@ -73,7 +73,7 @@ public struct TriageSession: Sendable {
     /// Does all of the steps of one run.
     ///
     /// - Returns: How the run ended
-    /// - Throws: ``MailError`` or an error of the clipboard. Before such an error, Automail moved no message
+    /// - Throws: ``MailError``, or an error of the clipboard when Automail copies the batch. Before such an error, Automail moved no message
     public func run() async throws -> TriageOutcome {
         let account = configuration.server.account
         let savedKept = loadSavedKept()
@@ -104,12 +104,50 @@ public struct TriageSession: Sendable {
             3. Press Return here. To stop, type q and press Return.
             """)
         
-        guard let reply = try readReply(for: batch) else {
+        if let reply = readReply(for: batch) {
+            return try await apply(TriagePlan(batch: batch, reply: reply), inbox: inbox, savedKept: savedKept)
+        }
+        else {
             console.write("Nothing changed.")
             return .stoppedByUser
         }
+    }
+}
+
+
+
+// MARK: - Steps
+
+private extension TriageSession {
+    
+    /// Waits until the user copies a reply that is valid for the batch.
+    ///
+    /// If the clipboard cannot give its text, or the text is not a valid reply, the user can copy again. Nothing changed yet, so this is safe.
+    ///
+    /// - Returns: The reply, or `nil` if the user stopped
+    func readReply(for batch: Batch) -> TriageReply? {
+        while let line = console.readLine() {
+            if "q" == line.trimmingCharacters(in: .whitespaces).lowercased() {
+                return nil
+            }
+            
+            do {
+                return try TriageReply(parsing: clipboard.paste(), for: batch)
+            }
+            catch {
+                console.write("\(error)\nCopy all of Claude's reply, then press Return. To stop, type q and press Return.")
+            }
+        }
         
-        let plan = TriagePlan(batch: batch, reply: reply)
+        return nil
+    }
+    
+    
+    /// Shows the plan, asks the user to approve the moves, and moves the messages.
+    ///
+    /// The record of kept messages changes only when the run completes: when nothing moves, or after the moves.
+    func apply(_ plan: TriagePlan, inbox: InboxRead, savedKept: KeptMessages?) async throws -> TriageOutcome {
+        let account = configuration.server.account
         let moves = plan.moves(mailboxes: configuration.mailboxes)
         console.write(plan.preview(mailboxes: configuration.mailboxes))
         
@@ -122,43 +160,23 @@ public struct TriageSession: Sendable {
         let movingCount = moves.map(\.ids.count).reduce(0, +)
         console.write("Move \(movingCount) message\((1 == movingCount) ? "" : "s")? Type y and press Return to move. Press Return alone to stop.")
         
-        guard let answer = console.readLine(), ["y", "yes"].contains(answer.trimmingCharacters(in: .whitespaces).lowercased()) else {
+        if isApproval(console.readLine()) {
+            console.write("Moving messages…")
+            let report = try await provider.move(moves, inboxVersion: inbox.listing.version)
+            console.write(report.description)
+            saveKept(plan.keptIds, account: account, listing: inbox.listing, savedKept: savedKept)
+            return .done(report: report)
+        }
+        else {
             console.write("Nothing changed.")
             return .stoppedByUser
         }
-        
-        console.write("Moving messages…")
-        let report = try await provider.move(moves, inboxVersion: inbox.listing.version)
-        console.write(report.description)
-        saveKept(plan.keptIds, account: account, listing: inbox.listing, savedKept: savedKept)
-        return .done(report: report)
     }
-}
-
-
-
-// MARK: - Steps
-
-private extension TriageSession {
     
-    /// Waits until the user copies a reply that is valid for the batch.
-    ///
-    /// - Returns: The reply, or `nil` if the user stopped
-    func readReply(for batch: Batch) throws -> TriageReply? {
-        while let line = console.readLine() {
-            if "q" == line.trimmingCharacters(in: .whitespaces).lowercased() {
-                return nil
-            }
-            
-            do {
-                return try TriageReply(parsing: clipboard.paste(), for: batch)
-            }
-            catch let error as TriageReplyError {
-                console.write("\(error)\nCopy all of Claude's reply, then press Return. To stop, type q and press Return.")
-            }
-        }
-        
-        return nil
+    
+    /// Whether the answer of the user approves the moves: `y` or `yes`, in any case, with or without spaces around it.
+    func isApproval(_ answer: String?) -> Bool {
+        ["y", "yes"].contains(answer?.trimmingCharacters(in: .whitespaces).lowercased())
     }
     
     

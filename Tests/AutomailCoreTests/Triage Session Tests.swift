@@ -127,6 +127,19 @@ struct TriageSessionTests {
     
     
     @Test
+    func clipboardThatCannotPasteAsksAgain() async throws {
+        let provider = FakeMailProvider(inboxIds: [1])
+        let clipboard = FakeClipboard(pastes: [nil, "automail/1 \(batchId)\n1 trash\nend"])
+        let console = FakeConsole(lines: ["", "", "y"])
+        
+        let outcome = try await session(provider: provider, clipboard: clipboard, console: console).run()
+        
+        #expect(.done(report: provider.report(for: provider.movedPlans[0])) == outcome)
+        #expect(console.output.contains { $0.hasPrefix("The clipboard could not give its text.") })
+    }
+    
+    
+    @Test
     func planWithoutMovesNeedsNoApproval() async throws {
         let provider = FakeMailProvider(inboxIds: [1, 2])
         let keptStore = FakeKeptStore()
@@ -265,15 +278,15 @@ private struct FakeMailProvider: MailProvider {
 /// A clipboard that gives the given texts, one for each paste.
 private struct FakeClipboard: Clipboard {
     
-    /// The texts for the next pastes.
-    private let pastes: Locked<[String]>
+    /// The texts for the next pastes. `nil` means that the paste fails.
+    private let pastes: Locked<[String?]>
     
     /// The texts that Automail copied.
     private let copies = Locked<[String]>([])
     
     
-    /// Creates a clipboard with the texts for the pastes.
-    init(pastes: [String]) {
+    /// Creates a clipboard with the texts for the pastes. `nil` means that the paste fails.
+    init(pastes: [String?]) {
         self.pastes = Locked(pastes)
     }
     
@@ -287,7 +300,26 @@ private struct FakeClipboard: Clipboard {
     
     
     func paste() throws -> String {
-        pastes.value.isEmpty ? "" : pastes.value.removeFirst()
+        if let text = pastes.value.isEmpty ? "" : pastes.value.removeFirst() {
+            return text
+        }
+        else {
+            throw FakeClipboardError.cannotPaste
+        }
+    }
+}
+
+
+
+/// The error of a paste that fails.
+private enum FakeClipboardError: Error, CustomStringConvertible {
+    
+    /// The clipboard could not give its text.
+    case cannotPaste
+    
+    
+    var description: String {
+        "The clipboard could not give its text."
     }
 }
 

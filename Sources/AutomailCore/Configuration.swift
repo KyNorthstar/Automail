@@ -128,7 +128,7 @@ public struct Configuration: Sendable, Equatable {
         
         let server = Server(
             host: reader.text(["server", "host"], default: defaults.server.host, isValid: \.isValidHost,
-                              rule: "must be a host name, e.g. `\"imap.mail.me.com\"`"),
+                              rule: "must be a host name, e.g. `\"imap.mail.me.com\"`, and not an IP address"),
             port: reader.integer(["server", "port"], default: defaults.server.port, range: 1...UInt16.max),
             username: reader.text(["server", "username"], default: defaults.server.username, isValid: \.isValidUsername,
                                   rule: "must be your user name for the IMAP server, e.g. `\"name@icloud.com\"`. "
@@ -478,19 +478,38 @@ private struct SettingsReader {
 
 private extension String {
     
-    /// Whether this text can be a host name: not empty, and without white space and control characters.
+    /// Whether this text can be the host name of the server: a plain argument, and not an IP address.
+    ///
+    /// Automail always uses TLS, which sends the host name to the server and checks it against the certificate of the server.
+    /// The TLS library refuses an IP address for this (`NIOSSLExtraError.cannotUseIPAddressInSNI`), so this rule finds the problem before the connection.
     var isValidHost: Bool {
+        isPlainArgument && false == isIpAddress
+    }
+    
+    
+    /// Whether this text can be a user name: a plain argument.
+    var isValidUsername: Bool {
+        isPlainArgument
+    }
+    
+    
+    /// Whether this text is safe as one argument for a tool: not empty, without white space and control characters, and not with `-` at the start.
+    ///
+    /// Automail gives the account (the user name and the host) to the password tool of the system as an argument. A tool can read an argument that starts with `-` as an option.
+    var isPlainArgument: Bool {
         false == isEmpty
             && false == hasPrefix("-")
             && false == contains { $0.isWhitespace || $0.isControlCharacter }
     }
     
     
-    /// Whether this text can be a user name.
+    /// Whether this text is an IPv4 address (four numbers with periods, e.g. `192.0.2.1`) or an IPv6 address (which contains `:`).
     ///
-    /// Automail gives the user name to the password tool of the system as an argument. Thus, it must not start with `-`, which a tool can read as an option.
-    var isValidUsername: Bool {
-        isValidHost
+    /// A host name never contains `:`, and never has only digits in its last part.
+    var isIpAddress: Bool {
+        contains(":")
+            || (4 == split(separator: ".", omittingEmptySubsequences: false).count
+                && allSatisfy { "." == $0 || ("0"..."9").contains($0) })
     }
     
     

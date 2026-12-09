@@ -287,3 +287,51 @@ Thus, one message from any sender could stop all reads. Automail shows the newes
 ### Tests
 
 - **Design:** the suite runs one test at a time. In one run, a test could not start its script ("Text file busy"): a different test started a process while the first test wrote the script, and that process had the script open for writing.
+
+
+
+## 2026-12-08 — The `automail` command
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+**Confidence:** high for the parts with tests. The program itself (`Automail Program.swift` and `main.swift`) has no automatic tests, because it uses the real tools of the system. I ran it by hand on Linux, as the evidence below shows. I could not run it on macOS, or with a real mail server.
+
+
+### Commands
+
+- **Design:** `automail` reads a batch and continues with the reply, `automail password` saves the password, and `automail help` (also `-h` and `--help`) shows the usage. `AutomailCommand` reads the arguments. Each other argument is an error with the exit status 64 (`EX_USAGE` of `sysexits.h`), and nothing runs.
+- **Design:** the exit status is 0 if Automail did what the user asked or the user stopped it, and 1 if a problem stopped it or a move failed.
+- **Design:** `main.swift` ignores `SIGPIPE`, as `ExternalTool` needs.
+
+
+### Files
+
+- **Design:** the settings (`automail.toml`) and the record of kept messages (`automail state.json`) are in the current directory, so one directory is one account. `.gitignore` contains both names. Ky asked for a settings file that the repository ignores, and that Automail creates at the first run.
+- **Design:** `SettingsFile` creates the file only if it does not exist, with `Data.WritingOptions.withoutOverwriting`, and then Automail stops and tells the user to edit it. It never changes a file that exists. `Settings File Tests.swift` has the tests.
+- **Design:** the default file has no user name, so it is not valid. This makes the user read the file before the first connection.
+
+
+### Order of the steps
+
+- **Design:** `automail` reads the settings, then finds the clipboard tool, then gets the password, then connects. Thus, a missing clipboard tool does not open the password store.
+- **Design:** `server.host` cannot be an IP address. The TLS library refuses an IP address as the server name. My manual run with `host = "127.0.0.1"` failed with `NIOSSLExtraError.cannotUseIPAddressInSNI` at the connection, so the settings now refuse it with a clear message.
+
+
+### Changes in `TriageSession`
+
+- **Design:** if the clipboard cannot give its text (e.g. it contains only an image), the user can copy again, as for a reply that is not valid. Before, this error stopped the run. Nothing changed at that point, so a new attempt is safe. `clipboardThatCannotPasteAsksAgain` is the test.
+- **Design:** `run()` is now in steps (`readReply(for:)` and `apply(_:inbox:savedKept:)`), with `if` for the choices of the user. Ky's style uses `guard` only for a bad state, and a user who stops is not one.
+
+
+### Evidence: a manual run on Linux
+
+In a new directory with a space in its name, with fake `secret-tool`, `wl-copy`, and `wl-paste` scripts:
+
+1. `automail --help` showed the usage, with the status 0.
+2. `automail frobnicate` showed an error and the usage, with the status 64.
+3. The first `automail` created `automail.toml` and gave the three next steps, with the status 0.
+4. The second `automail` gave `line 9: server.username must be your user name …`, with the status 1.
+5. `automail password` without `secret-tool` in `PATH` said which package to install, with the status 1. With the fake `secret-tool`, it ran `secret-tool store --label=Automail password for ky@icloud.com at 127.0.0.1 service automail account ky@icloud.com at 127.0.0.1`.
+6. `automail` without `WAYLAND_DISPLAY` and `DISPLAY` said which packages to install, with the status 1.
+7. `automail` with `WAYLAND_DISPLAY` got the password with `secret-tool lookup`, and tried to connect.
