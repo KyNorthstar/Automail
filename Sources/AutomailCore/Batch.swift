@@ -14,8 +14,8 @@ import Foundation
 /// The text has one line of instructions, one JSON line that describes the batch, and one JSON line for each message:
 ///
 /// ```
-/// Automail batch: … Reply with the line `automail/1 2026-12-08T150500-0700`, …
-/// {"format":"automail/1","batch":"2026-12-08T150500-0700","now":"2026-12-08T15:05:00-07:00","count":1,"accept-actions":["alert","keep","archive","junk","trash"]}
+/// Automail batch: … Reply with the line `automail/1.1.0 2026-12-08T150500-0700`, …
+/// {"format":"automail/1.1.0","batch":"2026-12-08T150500-0700","now":"2026-12-08T15:05:00-07:00","count":1,"accept-actions":["alert","keep","archive","junk","trash"]}
 /// {"n":1,"received":"2026-12-08T14:02:11-07:00","from":"dbrand <hello@dbrand.com>","to":["ky@example.com"],"subject":"Robot camo is back"}
 /// ```
 ///
@@ -24,7 +24,9 @@ import Foundation
 public struct Batch: Sendable, Equatable {
     
     /// The name and version of the format. Claude's reply must start with it.
-    public static let format = "automail/1"
+    ///
+    /// The version is a semantic version. `CHANGELOG.md` gives the changes of each version.
+    public static let format = "automail/1.1.0"
     
     /// Identifies this batch, e.g. `"2026-12-08T150500-0700"`.
     ///
@@ -88,7 +90,7 @@ public struct Batch: Sendable, Equatable {
             JsonField("batch", .string(text: id)),
             JsonField("now", .string(text: createdAt.iso8601Text(in: timeZone))),
             JsonField("count", .number(value: entries.count)),
-            JsonField("accept-actions", .strings(texts: acceptedActions.map(\.rawValue))),
+            JsonField("accept-actions", .strings(texts: acceptedActions.map(\.word))),
         ])
     }
     
@@ -120,8 +122,8 @@ private extension TriageAction {
         case .keep:
             "keep (it stays in the inbox)"
             
-        case .archive, .junk, .trash:
-            rawValue
+        case .archive, .junk, .trash, .move(mailboxKey: _):
+            word
         }
     }
 }

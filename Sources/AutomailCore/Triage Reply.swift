@@ -14,7 +14,7 @@ import Foundation
 /// Claude replies in this format. Text before the first line and after the `end` line does not matter.
 ///
 /// ```
-/// automail/1 2026-12-08T150500-0700
+/// automail/1.1.0 2026-12-08T150500-0700
 /// 1 junk
 /// 2 archive
 /// end
@@ -120,7 +120,7 @@ private struct Decision {
             let number = Int(words[0]),
             String(number) == words[0],
             numbers.contains(number),
-            let action = TriageAction(rawValue: String(words[1])),
+            let action = TriageAction(word: String(words[1])),
             acceptedActions.contains(action)
             else {
                 return nil
@@ -139,7 +139,7 @@ public enum TriageReplyError: Error, Equatable, CustomStringConvertible {
     /// The text has no line that starts with `automail/`, e.g. because the user did not copy the reply yet.
     case noReply
     
-    /// The reply is in a format that this version of Automail does not know, e.g. `automail/2`.
+    /// The reply is in a format that this version of Automail does not know, e.g. `automail/2.0.0`.
     case unknownFormat(found: String)
     
     /// The reply is for a different batch, e.g. an earlier one.

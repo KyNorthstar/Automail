@@ -56,9 +56,9 @@ public struct TriagePlan: Sendable, Equatable {
     }
     
     
-    /// The groups of messages to move, in the order of ``TriageAction``. A group without messages is not in the list.
+    /// The groups of messages to move, in the order of ``Batch/acceptedActions``. A group without messages is not in the list.
     public func moves(mailboxes: Configuration.Mailboxes) -> [PlannedMove] {
-        TriageAction.allCases.compactMap { action in
+        batch.acceptedActions.compactMap { action in
             let ids = entries(with: action).map(\.id)
             
             if let mailbox = mailboxes.name(for: action), false == ids.isEmpty {
@@ -88,7 +88,7 @@ public struct TriagePlan: Sendable, Equatable {
     /// ```
     public func preview(mailboxes: Configuration.Mailboxes) -> String {
         let numberWidth = String(batch.entries.map(\.number).max() ?? 0).count
-        let listedActions = TriageAction.allCases.filter { .keep != $0 }
+        let listedActions = batch.acceptedActions.filter { .keep != $0 }
         
         let header = "Claude's plan for \(Self.count(batch.entries.count, "message")):"
         let listedGroups = listedActions.compactMap { action in
@@ -161,9 +161,15 @@ public struct TriagePlan: Sendable, Equatable {
 
 private extension TriageAction {
     
-    /// The name of this action at the start of a group in a preview, e.g. `"Archive"`.
+    /// The name of this action at the start of a group in a preview, e.g. `"Archive"`, or `"Move (receipts)"` for `move:receipts`.
     var title: String {
-        rawValue.prefix(1).uppercased() + rawValue.dropFirst()
+        switch self {
+        case .alert, .keep, .archive, .junk, .trash:
+            word.prefix(1).uppercased() + word.dropFirst()
+            
+        case .move(mailboxKey: let mailboxKey):
+            "Move (\(mailboxKey))"
+        }
     }
 }
 

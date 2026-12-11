@@ -44,7 +44,7 @@ struct ConfigurationTests {
         #expect(993 == configuration.server.port)
         #expect(50 == configuration.batchSize)
         #expect(200 == configuration.maximumTextLength)
-        #expect(TriageAction.allCases == configuration.acceptedActions)
+        #expect(TriageAction.builtIns == configuration.acceptedActions)
         #expect(Configuration.default.mailboxes == configuration.mailboxes)
     }
     
@@ -94,7 +94,21 @@ struct ConfigurationTests {
         ("[actions]\naccept = \"keep\"", 2, "`actions.accept` must be a list of actions in quotes, e.g. `[\"keep\", \"archive\"]`."),
         ("[actions]\naccept = [\"keep\", 1]", 2, "`actions.accept` must be a list of actions in quotes, e.g. `[\"keep\", \"archive\"]`."),
         ("[actions]\naccept = [\"keep\", \"delete\"]", 2,
-         "`actions.accept` contains `\"delete\"`, which is not an action. The actions are: alert, keep, archive, junk, trash."),
+         "`actions.accept` contains `\"delete\"`, which is not an action. The actions are: alert, keep, archive, junk, trash, "
+            + "and `move:` with the key of a mailbox in `[mailboxes]`, e.g. `move:receipts`."),
+        ("[actions]\naccept = [\"keep\", \"move:receipts\"]", 2,
+         "`actions.accept` contains `\"move:receipts\"`, but `[mailboxes]` has no key `receipts`."),
+        ("[actions]\naccept = [\"keep\", \"move:archive\"]", 2,
+         "`actions.accept` contains `\"move:archive\"`. Write `\"archive\"` in its place."),
+        ("[actions]\naccept = [\"keep\", \"move:\"]", 2,
+         "`actions.accept` contains `\"move:\"`, which is not an action. After `move:`, write the key of a mailbox in `[mailboxes]`, e.g. `move:receipts`."),
+        ("[mailboxes]\nreceipts = \"Receipts\"\n[actions]\naccept = [\"keep\", \"move:receipts\", \"move:receipts\"]", 4,
+         "`actions.accept` contains `\"move:receipts\"` more than one time."),
+        ("[mailboxes]\nreceipts = \"INBOX\"", 2,
+         "`mailboxes.receipts` must be the name of a mailbox, which is not empty, not INBOX, and has no control characters."),
+        ("[mailboxes]\nreceipts = 5", 2, "`mailboxes.receipts` must be text in quotes."),
+        ("[mailboxes]\n\"my receipts\" = \"Receipts\"", 2,
+         "`mailboxes.my receipts` is not a valid key for a mailbox. A key can have only the letters A to Z and a to z, the digits 0 to 9, `-`, and `_`."),
         ("[actions]\naccept = [\"keep\", \"junk\", \"junk\"]", 2, "`actions.accept` contains `\"junk\"` more than one time."),
         ("[actions]\naccept = [\"archive\"]", 2,
          "`actions.accept` must contain `\"keep\"`, because each message without a clear decision stays in the inbox."),
@@ -159,7 +173,7 @@ struct ConfigurationTests {
     
     
     @Test
-    func acceptedActionsHaveTheOrderOfTriageAction() throws {
+    func acceptedBuiltInActionsHaveTheirFixedOrder() throws {
         let configuration = try Configuration(tomlText: minimalText + "\n[actions]\naccept = [\"trash\", \"keep\"]")
         
         #expect([.keep, .trash] == configuration.acceptedActions)
@@ -167,10 +181,39 @@ struct ConfigurationTests {
     
     
     @Test
-    func mailboxNamesBelongToTheirActions() {
-        let mailboxes = Configuration.default.mailboxes
+    func acceptedMoveActionsComeLastInTheOrderOfTheList() throws {
+        let configuration = try Configuration(tomlText: minimalText + """
+            
+            [mailboxes]
+            receipts = "Receipts"
+            Job_Search-2 = "Job Search"
+            
+            [actions]
+            accept = ["move:Job_Search-2", "keep", "move:receipts", "archive"]
+            """)
         
-        #expect([nil, nil, "Archive", "Junk", "Deleted Messages"] == TriageAction.allCases.map(mailboxes.name(for:)))
+        #expect([.keep, .archive, .move(mailboxKey: "Job_Search-2"), .move(mailboxKey: "receipts")] == configuration.acceptedActions)
+        #expect(["receipts": "Receipts", "Job_Search-2": "Job Search"] == configuration.mailboxes.custom)
+    }
+    
+    
+    @Test
+    func mailboxThatNoActionAcceptsDoesNothing() throws {
+        let configuration = try Configuration(tomlText: minimalText + "\n[mailboxes]\nreceipts = \"Receipts\"")
+        
+        #expect(TriageAction.builtIns == configuration.acceptedActions)
+        #expect(["receipts": "Receipts"] == configuration.mailboxes.custom)
+    }
+    
+    
+    @Test
+    func mailboxNamesBelongToTheirActions() {
+        var mailboxes = Configuration.default.mailboxes
+        mailboxes.custom = ["receipts": "Receipts"]
+        
+        #expect([nil, nil, "Archive", "Junk", "Deleted Messages"] == TriageAction.builtIns.map(mailboxes.name(for:)))
+        #expect("Receipts" == mailboxes.name(for: .move(mailboxKey: "receipts")))
+        #expect(nil == mailboxes.name(for: .move(mailboxKey: "jobs")))
     }
 }
 

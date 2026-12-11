@@ -12,13 +12,13 @@ struct TriagePlanTests {
     private let mailboxes = Configuration.default.mailboxes
     
     
-    /// A plan for 6 messages with the given reply lines.
-    private func plan(_ replyLines: String...) throws -> TriagePlan {
+    /// A plan for 6 messages with the given accepted actions and reply lines.
+    private func plan(accepting acceptedActions: [TriageAction] = TriageAction.builtIns, _ replyLines: String...) throws -> TriagePlan {
         let batch = Batch(entries: (1...6).map { BatchEntry.sample(number: $0) },
-                          acceptedActions: TriageAction.allCases,
+                          acceptedActions: acceptedActions,
                           createdAt: Date(timeIntervalSince1970: 1_796_767_500),
                           timeZone: TimeZone(identifier: "America/Denver") ?? .gmt)
-        let reply = try TriageReply(parsing: (["automail/1 \(batch.id)"] + replyLines + ["end"]).joined(separator: "\n"),
+        let reply = try TriageReply(parsing: (["automail/1.1.0 \(batch.id)"] + replyLines + ["end"]).joined(separator: "\n"),
                                     for: batch)
         return TriagePlan(batch: batch, reply: reply)
     }
@@ -33,6 +33,46 @@ struct TriagePlanTests {
             PlannedMove(action: .junk, mailbox: "Junk", ids: [MessageId(rawValue: 3)]),
             PlannedMove(action: .trash, mailbox: "Deleted Messages", ids: [MessageId(rawValue: 1)]),
         ] == plan.moves(mailboxes: mailboxes))
+    }
+    
+    
+    @Test
+    func moveActionsComeAfterTheBuiltInActionsInTheirAcceptedOrder() throws {
+        var mailboxes = mailboxes
+        mailboxes.custom = ["receipts": "Receipts", "jobs": "Job Search"]
+        let plan = try plan(accepting: TriageAction.builtIns + [.move(mailboxKey: "jobs"), .move(mailboxKey: "receipts")],
+                            "1 move:receipts", "2 archive", "3 move:jobs", "4 move:receipts", "5 trash", "6 keep")
+        
+        #expect([
+            PlannedMove(action: .archive, mailbox: "Archive", ids: [MessageId(rawValue: 2)]),
+            PlannedMove(action: .trash, mailbox: "Deleted Messages", ids: [MessageId(rawValue: 5)]),
+            PlannedMove(action: .move(mailboxKey: "jobs"), mailbox: "Job Search", ids: [MessageId(rawValue: 3)]),
+            PlannedMove(action: .move(mailboxKey: "receipts"), mailbox: "Receipts", ids: [1, 4].map { MessageId(rawValue: $0) }),
+        ] == plan.moves(mailboxes: mailboxes))
+        #expect([MessageId(rawValue: 6)] == plan.keptIds)
+        #expect("""
+            Claude's plan for 6 messages:
+            
+            Archive: 1 message moves to "Archive"
+              2  dbrand <hello@dbrand.com>
+                 Robot camo is back
+            
+            Trash: 1 message moves to "Deleted Messages"
+              5  dbrand <hello@dbrand.com>
+                 Robot camo is back
+            
+            Move (jobs): 1 message moves to "Job Search"
+              3  dbrand <hello@dbrand.com>
+                 Robot camo is back
+            
+            Move (receipts): 2 messages move to "Receipts"
+              1  dbrand <hello@dbrand.com>
+                 Robot camo is back
+              4  dbrand <hello@dbrand.com>
+                 Robot camo is back
+            
+            Keep: 1 message stays in the inbox
+            """ == plan.preview(mailboxes: mailboxes))
     }
     
     
@@ -100,9 +140,9 @@ struct TriagePlanTests {
             BatchEntry(number: 10, id: MessageId(rawValue: 2), received: nil, from: "a@example.com", to: [],
                        recipientCount: 0, subject: nil, hiddenReason: nil),
         ]
-        let batch = Batch(entries: entries, acceptedActions: TriageAction.allCases,
+        let batch = Batch(entries: entries, acceptedActions: TriageAction.builtIns,
                           createdAt: Date(timeIntervalSince1970: 0), timeZone: .gmt)
-        let reply = try TriageReply(parsing: "automail/1 \(batch.id)\n1 junk\n10 junk\nend", for: batch)
+        let reply = try TriageReply(parsing: "automail/1.1.0 \(batch.id)\n1 junk\n10 junk\nend", for: batch)
         
         #expect("""
             Claude's plan for 2 messages:

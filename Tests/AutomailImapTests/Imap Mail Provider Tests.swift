@@ -362,6 +362,38 @@ struct ImapMailProviderTests {
     
     
     @Test
+    func moveToAMailboxFromTheSettingsUsesTheSameSafeCommands() async throws {
+        let listResponse = #"* LIST (\HasNoChildren) "/" "Archive"\#r\#n* LIST (\HasNoChildren) "/" "Receipts""#
+        let script = Script.moving(capabilities: "IMAP4rev1 UIDPLUS", listResponse: listResponse)
+        let moves = [PlannedMove(action: .move(mailboxKey: "receipts"), mailbox: "Receipts", ids: [3, 5].map { MessageId(rawValue: $0) })]
+        let (report, commands) = try await FakeImapServer.withServer(script: script) { server in
+            (try await provider(socketPath: server.socketPath).move(moves, inboxVersion: 7), server.commands)
+        }
+        
+        #expect([login, #"LIST "" "*""#, #"SELECT "INBOX""#,
+                 #"UID COPY 3,5 "Receipts""#, #"UID STORE 3,5 +FLAGS.SILENT (\Deleted)"#, "UID EXPUNGE 3,5",
+                 "LOGOUT"] == commands)
+        #expect(report.isComplete)
+    }
+    
+    
+    @Test
+    func missingMailboxFromTheSettingsChangesNothing() async throws {
+        let script = Script.moving(capabilities: "IMAP4rev1 UIDPLUS")
+        let moves = self.moves + [PlannedMove(action: .move(mailboxKey: "receipts"), mailbox: "Receipts", ids: [MessageId(rawValue: 7)])]
+        let commands = try await FakeImapServer.withServer(script: script) { server in
+            await #expect(throws: MailError.missingMailbox(name: "Receipts")) {
+                try await provider(socketPath: server.socketPath).move(moves, inboxVersion: 7)
+            }
+            
+            return server.commands
+        }
+        
+        #expect([login, #"LIST "" "*""#, "LOGOUT"] == commands)
+    }
+    
+    
+    @Test
     func mailboxNamesMatchTheirDecodedForm() async throws {
         let listResponse = #"* LIST (\HasNoChildren) "/" "Entw&APw-rfe"\#r\#n* LIST (\HasNoChildren) "/" "[Gmail]/Spam""#
         let script = Script.moving(capabilities: "IMAP4rev1 MOVE", listResponse: listResponse)

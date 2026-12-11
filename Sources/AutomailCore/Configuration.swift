@@ -32,7 +32,9 @@ public struct Configuration: Sendable, Equatable {
     /// The largest number of characters in each name, address, or subject that Claude sees.
     public var maximumTextLength: Int
     
-    /// The actions that Claude can use, in the order of ``TriageAction``. It always contains ``TriageAction/keep``.
+    /// The actions that Claude can use. It always contains ``TriageAction/keep``.
+    ///
+    /// The actions of ``TriageAction/builtIns`` come first, in that order. Each ``TriageAction/move(mailboxKey:)`` action comes after them, in the order of `actions.accept`.
     public var acceptedActions: [TriageAction]
     
     
@@ -44,7 +46,7 @@ public struct Configuration: Sendable, Equatable {
         mailboxes: Mailboxes(archive: "Archive", junk: "Junk", trash: "Deleted Messages"),
         batchSize: 50,
         maximumTextLength: 200,
-        acceptedActions: TriageAction.allCases)
+        acceptedActions: TriageAction.builtIns)
     
     /// The text of the file that Automail makes when there is no settings file.
     ///
@@ -66,6 +68,9 @@ public struct Configuration: Sendable, Equatable {
         archive = "Archive"
         junk = "Junk"
         trash = "Deleted Messages"
+        # You can add other mailboxes. A key has only letters, digits, "-", and "_", e.g.:
+        # receipts = "Receipts"
+        # A mailbox that you add does nothing until "actions.accept" contains "move:" and its key.
         
         [batch]
         # The largest number of messages in one batch, from 1 to 500.
@@ -78,6 +83,7 @@ public struct Configuration: Sendable, Equatable {
         [actions]
         # The actions that Claude can use. Remove an action to stop Claude from using it.
         # "keep" is necessary, because each message without a clear decision stays in the inbox.
+        # An action with "move:" and the key of a mailbox, e.g. "move:receipts", lets Claude move messages to that mailbox.
         accept = ["alert", "keep", "archive", "junk", "trash"]
         
         """
@@ -135,14 +141,15 @@ public struct Configuration: Sendable, Equatable {
                                     + "It must not be empty, start with `-`, or contain spaces"))
         
         let mailboxes = Mailboxes(
-            archive: reader.mailboxName("archive", default: defaults.mailboxes.archive),
-            junk: reader.mailboxName("junk", default: defaults.mailboxes.junk),
-            trash: reader.mailboxName("trash", default: defaults.mailboxes.trash))
+            archive: reader.mailboxName(Mailboxes.archiveKey, default: defaults.mailboxes.archive),
+            junk: reader.mailboxName(Mailboxes.junkKey, default: defaults.mailboxes.junk),
+            trash: reader.mailboxName(Mailboxes.trashKey, default: defaults.mailboxes.trash),
+            custom: reader.customMailboxNames())
         
         let batchSize = reader.integer(["batch", "size"], default: defaults.batchSize, range: Self.batchSizeRange)
         let maximumTextLength = reader.integer(["text", "max_length"], default: defaults.maximumTextLength,
                                                range: Self.maximumTextLengthRange)
-        let acceptedActions = reader.acceptedActions(default: defaults.acceptedActions)
+        let acceptedActions = reader.acceptedActions(default: defaults.acceptedActions, customMailboxKeys: Set(mailboxes.custom.keys))
         
         reader.reportUnknownSettings()
         
@@ -193,6 +200,19 @@ public struct Configuration: Sendable, Equatable {
     /// iCloud Mail does not mark its mailboxes with their purpose (RFC 6154). Thus, the user gives their names.
     public struct Mailboxes: Sendable, Equatable {
         
+        /// The key of ``archive`` in the `[mailboxes]` table.
+        public static let archiveKey = "archive"
+        
+        /// The key of ``junk`` in the `[mailboxes]` table.
+        public static let junkKey = "junk"
+        
+        /// The key of ``trash`` in the `[mailboxes]` table.
+        public static let trashKey = "trash"
+        
+        /// The keys of the mailboxes of the built-in actions. A ``custom`` mailbox cannot use them.
+        public static let builtInKeys: Set<String> = [archiveKey, junkKey, trashKey]
+        
+        
         /// The mailbox for ``TriageAction/archive``.
         public var archive: String
         
@@ -202,16 +222,24 @@ public struct Configuration: Sendable, Equatable {
         /// The mailbox for ``TriageAction/trash``.
         public var trash: String
         
+        /// The other mailboxes in the `[mailboxes]` table, by their keys, e.g. `["receipts": "Receipts"]`.
+        ///
+        /// A mailbox here only gives a name to a mailbox. Automail moves messages to it only for a ``TriageAction/move(mailboxKey:)`` action that ``Configuration/acceptedActions`` contains.
+        public var custom: [String : String]
+        
         
         /// Creates mailbox settings.
-        public init(archive: String, junk: String, trash: String) {
+        public init(archive: String, junk: String, trash: String, custom: [String : String] = [:]) {
             self.archive = archive
             self.junk = junk
             self.trash = trash
+            self.custom = custom
         }
         
         
         /// The mailbox that an action moves a message to, or `nil` if the action does not move it.
+        ///
+        /// This is also `nil` for a ``TriageAction/move(mailboxKey:)`` action whose key is not in ``custom``.
         public func name(for action: TriageAction) -> String? {
             switch action {
             case .alert, .keep:
@@ -225,6 +253,9 @@ public struct Configuration: Sendable, Equatable {
                 
             case .trash:
                 trash
+                
+            case .move(mailboxKey: let mailboxKey):
+                custom[mailboxKey]
             }
         }
     }
@@ -368,10 +399,45 @@ private struct SettingsReader {
     }
     
     
-    /// Reads `actions.accept`, and gives the actions in the order of ``TriageAction``.
-    mutating func acceptedActions(default defaultValue: [TriageAction]) -> [TriageAction] {
+    /// Reads each key of the `[mailboxes]` table that is not a key of a built-in action, as the name of a mailbox for a `move:` action.
+    ///
+    /// - Returns: The names of the mailboxes, by their keys
+    mutating func customMailboxNames() -> [String : String] {
+        let table: [String : TOMLValue]
+        if case .table(let mailboxTable)? = root["mailboxes"] {
+            table = mailboxTable
+        }
+        else {
+            return [:]
+        }
+        
+        var names: [String : String] = [:]
+        for key in table.keys.sorted() where false == Configuration.Mailboxes.builtInKeys.contains(key) {
+            if TriageAction.isValidMailboxKey(key) {
+                names[key] = mailboxName(key, default: "")
+            }
+            else {
+                let path = ["mailboxes", key]
+                knownPaths.insert(path)
+                report(path, "is not a valid key for a mailbox. A key can have only the letters A to Z and a to z, the digits 0 to 9, `-`, and `_`")
+            }
+        }
+        
+        return names
+    }
+    
+    
+    /// Reads `actions.accept`.
+    ///
+    /// - Parameters:
+    ///   - defaultValue: The actions if the document does not give `actions.accept`
+    ///   - customMailboxKeys: The keys of ``Configuration/Mailboxes/custom``. A `move:` action must use one of them
+    ///
+    /// - Returns: The actions of ``TriageAction/builtIns`` in that order, then the `move:` actions in the order of the list
+    mutating func acceptedActions(default defaultValue: [TriageAction], customMailboxKeys: Set<String>) -> [TriageAction] {
         let path = ["actions", "accept"]
-        let allNames = TriageAction.allCases.map(\.rawValue).joined(separator: ", ")
+        let allNames = TriageAction.builtIns.map(\.word).joined(separator: ", ")
+            + ", and `\(TriageAction.movePrefix)` with the key of a mailbox in `[mailboxes]`, e.g. `\(TriageAction.movePrefix)receipts`"
         
         let names: [String]
         switch value(at: path) {
@@ -404,19 +470,41 @@ private struct SettingsReader {
             .filter { offset, name in offset == names.firstIndex(of: name) }
             .map(\.element)
         
-        for unknownName in uniqueNames where nil == TriageAction(rawValue: unknownName) {
-            report(path, "contains `\"\(unknownName)\"`, which is not an action. The actions are: \(allNames)")
+        var customActions: [TriageAction] = []
+        for name in uniqueNames {
+            switch TriageAction(word: name) {
+            case nil:
+                if name.hasPrefix(TriageAction.movePrefix) {
+                    report(path, "contains `\"\(name)\"`, which is not an action. "
+                        + "After `\(TriageAction.movePrefix)`, write the key of a mailbox in `[mailboxes]`, e.g. `\(TriageAction.movePrefix)receipts`")
+                }
+                else {
+                    report(path, "contains `\"\(name)\"`, which is not an action. The actions are: \(allNames)")
+                }
+                
+            case .move(mailboxKey: let mailboxKey)? where Configuration.Mailboxes.builtInKeys.contains(mailboxKey):
+                report(path, "contains `\"\(name)\"`. Write `\"\(mailboxKey)\"` in its place")
+                
+            case .move(mailboxKey: let mailboxKey)? where false == customMailboxKeys.contains(mailboxKey):
+                report(path, "contains `\"\(name)\"`, but `[mailboxes]` has no key `\(mailboxKey)`")
+                
+            case .move(mailboxKey: let mailboxKey)?:
+                customActions.append(.move(mailboxKey: mailboxKey))
+                
+            case .alert?, .keep?, .archive?, .junk?, .trash?:
+                break
+            }
         }
         
         for repeatedName in uniqueNames where 1 < names.count(where: { repeatedName == $0 }) {
             report(path, "contains `\"\(repeatedName)\"` more than one time")
         }
         
-        if false == names.contains(TriageAction.keep.rawValue) {
+        if false == names.contains(TriageAction.keep.word) {
             report(path, "must contain `\"keep\"`, because each message without a clear decision stays in the inbox")
         }
         
-        return TriageAction.allCases.filter { names.contains($0.rawValue) }
+        return TriageAction.builtIns.filter { names.contains($0.word) } + customActions
     }
     
     

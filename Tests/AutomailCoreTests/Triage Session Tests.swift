@@ -21,12 +21,13 @@ struct TriageSessionTests {
     }
     
     
-    /// A session with the given test doubles.
+    /// A session with the given test doubles, and with ``configuration`` if `customConfiguration` is `nil`.
     private func session(provider: FakeMailProvider,
                          clipboard: FakeClipboard,
                          console: FakeConsole,
-                         keptStore: FakeKeptStore = FakeKeptStore()) -> TriageSession {
-        TriageSession(configuration: configuration,
+                         keptStore: FakeKeptStore = FakeKeptStore(),
+                         configuration customConfiguration: Configuration? = nil) -> TriageSession {
+        TriageSession(configuration: customConfiguration ?? configuration,
                       provider: provider,
                       clipboard: clipboard,
                       console: console,
@@ -43,7 +44,7 @@ struct TriageSessionTests {
     @Test
     func approvedPlanMovesMessagesAndRemembersKeptOnes() async throws {
         let provider = FakeMailProvider(inboxIds: Array(1...5))
-        let clipboard = FakeClipboard(pastes: ["automail/1 \(batchId)\n1 archive\n2 junk\n3 alert\nend"])
+        let clipboard = FakeClipboard(pastes: ["automail/1.1.0 \(batchId)\n1 archive\n2 junk\n3 alert\nend"])
         let console = FakeConsole(lines: ["", "y"])
         let keptStore = FakeKeptStore(saved: KeptMessages(account: account, inboxVersion: 7, ids: [MessageId(rawValue: 4)]))
         
@@ -60,6 +61,27 @@ struct TriageSessionTests {
         #expect(.done(report: provider.report(for: provider.movedPlans[0])) == outcome)
         #expect(console.output.contains { $0.hasPrefix("Claude's plan for 3 messages:") })
         #expect(console.output.contains("Moved 1 message to \"Archive\".\nMoved 1 message to \"Junk\"."))
+    }
+    
+    
+    @Test
+    func acceptedMoveActionMovesToItsMailbox() async throws {
+        var configuration = configuration
+        configuration.mailboxes.custom = ["receipts": "Receipts"]
+        configuration.acceptedActions = TriageAction.builtIns + [.move(mailboxKey: "receipts")]
+        let provider = FakeMailProvider(inboxIds: Array(1...5))
+        let clipboard = FakeClipboard(pastes: ["automail/1.1.0 \(batchId)\n1 move:receipts\n2 archive\n3 keep\nend"])
+        let console = FakeConsole(lines: ["", "y"])
+        
+        _ = try await session(provider: provider, clipboard: clipboard, console: console, configuration: configuration).run()
+        
+        #expect(true == clipboard.copiedTexts.first?.contains(#""accept-actions":["alert","keep","archive","junk","trash","move:receipts"]"#))
+        #expect([
+            PlannedMove(action: .archive, mailbox: "Archive", ids: [MessageId(rawValue: 4)]),
+            PlannedMove(action: .move(mailboxKey: "receipts"), mailbox: "Receipts", ids: [MessageId(rawValue: 5)]),
+        ] == provider.movedPlans.first)
+        #expect(console.output.contains { $0.contains("Move (receipts): 1 message moves to \"Receipts\"") })
+        #expect(console.output.contains("Moved 1 message to \"Archive\".\nMoved 1 message to \"Receipts\"."))
     }
     
     
@@ -103,7 +125,7 @@ struct TriageSessionTests {
         let provider = FakeMailProvider(inboxIds: [1])
         let keptStore = FakeKeptStore()
         let outcome = try await session(provider: provider,
-                                        clipboard: FakeClipboard(pastes: ["automail/1 \(batchId)\n1 trash\nend"]),
+                                        clipboard: FakeClipboard(pastes: ["automail/1.1.0 \(batchId)\n1 trash\nend"]),
                                         console: FakeConsole(lines: [""] + answers),
                                         keptStore: keptStore).run()
         
@@ -116,7 +138,7 @@ struct TriageSessionTests {
     @Test
     func clipboardWithoutAReplyAsksAgain() async throws {
         let provider = FakeMailProvider(inboxIds: [1])
-        let clipboard = FakeClipboard(pastes: ["the batch, not a reply", "automail/1 \(batchId)\n1 trash\nend"])
+        let clipboard = FakeClipboard(pastes: ["the batch, not a reply", "automail/1.1.0 \(batchId)\n1 trash\nend"])
         let console = FakeConsole(lines: ["", "", "YES"])
         
         let outcome = try await session(provider: provider, clipboard: clipboard, console: console).run()
@@ -129,7 +151,7 @@ struct TriageSessionTests {
     @Test
     func clipboardThatCannotPasteAsksAgain() async throws {
         let provider = FakeMailProvider(inboxIds: [1])
-        let clipboard = FakeClipboard(pastes: [nil, "automail/1 \(batchId)\n1 trash\nend"])
+        let clipboard = FakeClipboard(pastes: [nil, "automail/1.1.0 \(batchId)\n1 trash\nend"])
         let console = FakeConsole(lines: ["", "", "y"])
         
         let outcome = try await session(provider: provider, clipboard: clipboard, console: console).run()
@@ -144,7 +166,7 @@ struct TriageSessionTests {
         let provider = FakeMailProvider(inboxIds: [1, 2])
         let keptStore = FakeKeptStore()
         let outcome = try await session(provider: provider,
-                                        clipboard: FakeClipboard(pastes: ["automail/1 \(batchId)\n2 keep\nend"]),
+                                        clipboard: FakeClipboard(pastes: ["automail/1.1.0 \(batchId)\n2 keep\nend"]),
                                         console: FakeConsole(lines: [""]),
                                         keptStore: keptStore).run()
         
@@ -175,7 +197,7 @@ struct TriageSessionTests {
         
         await #expect(throws: MailError.inboxChanged) {
             try await session(provider: provider,
-                              clipboard: FakeClipboard(pastes: ["automail/1 \(batchId)\n1 trash\nend"]),
+                              clipboard: FakeClipboard(pastes: ["automail/1.1.0 \(batchId)\n1 trash\nend"]),
                               console: FakeConsole(lines: ["", "y"]),
                               keptStore: keptStore).run()
         }
