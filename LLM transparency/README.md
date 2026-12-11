@@ -16,7 +16,7 @@ The following is a list of all LLMs used in the creation & maintenance of Deadas
     - 5 Opus - Initial starting point, code writing
     - 5 Sonnet - Documenting/planning, code writing
     - Sonnet 5.5 - `TextSanitizer`
-    - Opus 5.5 - Core logic, IMAP connection, clipboard & password store, `automail` command, tests, documentation
+    - Opus 5.5 - Core logic, IMAP connection, clipboard & password store, `automail` command, `move:` actions, tests, documentation
 - Apple Foundation Models (built into Xcode, used by @KyNorthstar and probably other contributors as well)
     - _version unknown_ - Autocomplete
 

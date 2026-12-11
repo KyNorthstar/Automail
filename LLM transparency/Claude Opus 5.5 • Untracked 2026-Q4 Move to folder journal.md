@@ -97,3 +97,24 @@ Rejected alternatives:
 - **`CHANGELOG.md`:** one section for each version of the format. The section for 1.0.0 describes the whole format, so the file is complete without the code. I checked each field and value in it against `Batch.swift` and `HiddenReason`.
 - **Limits:** the clipboard test in `System Tools Tests.swift` still uses the text `automail/1 reply`. That text is only data for the clipboard, and is not a reply that Automail reads, so I did not change it.
 
+
+
+## 2026-12-10 — `README.md`
+
+**Model:** Claude Opus 5.5
+**Director:** Ky
+
+- **Purpose:** tell the user how to add a mailbox and its action, and where the format versions are.
+- **Design:**
+    - New action in the list of actions. New section "Move to other mailboxes", with the example of "Receipts".
+    - A note that moving or renaming `automail state.json` gives the kept messages to Claude again. Without that step, the messages that Claude kept before the user added a mailbox never come back in a batch, so they cannot move to the new mailbox. I confirmed in `KeptMessages` and `TriageSession` that a missing record is the same as an empty record.
+    - In "Setup", a note to use the primary address of the account. During Ky's first real run on 2026-12-09, iCloud Mail refused the login with an alias of the account, and accepted it with the primary address. That is one observation, so the text says "can cause".
+- **Confidence:** I wrote the new text in the style of ASD-STE100. I could not run the checker of the STE word list, because its files are in a different Claude Project. Thus, the vocabulary is not verified.
+
+
+
+## Notes for the maintainers
+
+1. This journal is "Untracked". Please create an issue for it, and rename the file with its issue number.
+2. The patches go on top of `feature/Claude/automail-first-version`, which is not in `production` yet.
+3. Nothing in this change ran on macOS or against iCloud Mail. The first real move to a new mailbox is the first test of it with a real server.

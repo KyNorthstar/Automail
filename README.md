@@ -29,8 +29,11 @@ The actions are:
 - `archive`: Automail moves the message to the archive mailbox.
 - `junk`: Automail moves the message to the junk mailbox.
 - `trash`: Automail moves the message to the trash mailbox.
+- `move:` and a key, e.g. `move:receipts`: Automail moves the message to a mailbox that you add in the settings. See "Move to other mailboxes".
 
 A message that Claude keeps does not come back in a later batch. This is also true for `alert`.
+
+The batch and the reply use a format with a version, e.g. `automail/1.1.0`. The version is a [semantic version](https://semver.org). [`CHANGELOG.md`](CHANGELOG.md) gives the changes of each version.
 
 
 
@@ -70,7 +73,7 @@ sudo pacman --sync --refresh --sysupgrade --needed wl-clipboard libsecret
 
 1. Make an app-specific password for iCloud Mail. Apple tells how in [Sign in to apps with your Apple Account using app-specific passwords](https://support.apple.com/102654).
 2. In the directory of this repository, run `swift run --configuration release automail`. Automail creates `automail.toml`, and stops.
-3. In `automail.toml`, write your user name for iCloud Mail in `username`, e.g. `"name@icloud.com"`.
+3. In `automail.toml`, write your user name for iCloud Mail in `username`, e.g. `"name@icloud.com"`. Use the primary address of the account. An alias of the account can cause the server to refuse the login.
 4. Run `swift run --configuration release automail password`.
 5. When the password store asks for the password, type the app-specific password.
 
@@ -93,11 +96,42 @@ sudo pacman --sync --refresh --sysupgrade --needed wl-clipboard libsecret
 
 - The server, the port, and the user name
 - The names of the mailboxes for `archive`, `junk`, and `trash`. The default names are the names in iCloud Mail.
+- Other mailboxes for `move:` actions
 - The number of messages in a batch (default: 50)
 - The largest number of characters in each name, address, or subject (default: 200)
 - The actions that Claude can use
 
 Automail keeps a record of the messages that Claude kept in `automail state.json`. Git ignores this file and `automail.toml`.
+To give Claude the kept messages again, move or rename `automail state.json`. For example, do this after you add a mailbox, so that Claude can move old messages to it.
+
+
+### Move to other mailboxes
+
+You can let Claude move messages to other mailboxes. For example, to move receipts to the mailbox "Receipts":
+
+1. In iCloud Mail, make the mailbox "Receipts". Automail does not make mailboxes.
+2. In the `[mailboxes]` table of `automail.toml`, add a key and the name of the mailbox:
+
+    ```toml
+    [mailboxes]
+    archive = "Archive"
+    junk = "Junk"
+    trash = "Deleted Messages"
+    receipts = "Receipts"
+    ```
+
+3. In `actions.accept`, add `"move:"` and the key:
+
+    ```toml
+    [actions]
+    accept = ["alert", "keep", "archive", "junk", "trash", "move:receipts"]
+    ```
+
+Then each batch gives Claude the action `move:receipts`.
+
+- A key can have only the letters A to Z and a to z, the digits 0 to 9, `-`, and `_`. The name of the mailbox can have spaces, e.g. `jobs = "Job Search"`.
+- A mailbox in `[mailboxes]` does nothing until `actions.accept` contains its `move:` action. To stop the moves to a mailbox, remove its action from `actions.accept`.
+- Before Automail moves a message, it makes sure that each mailbox exists and can receive messages. If one mailbox does not, Automail moves no message.
 
 
 
